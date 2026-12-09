@@ -113,7 +113,7 @@ export async function POST(request: Request) {
     media_path: isArticle ? null : mediaPath, media_mime_type: isArticle ? null : mediaMimeType,
     media_size: isArticle ? null : mediaSize, article_title: isArticle ? articleTitle : null,
     article_body: isArticle ? articleBody : null, audience, hide_like_count: hideLikeCount,
-  }).select("id").single();
+  }, { defaultToNull: false }).select("id").single();
   if (error || !post) return databaseErrorResponse("We could not publish this post.");
   if (recipientIds.length) {
     const { error: audienceError } = await auth.context.supabase.from("post_audience")

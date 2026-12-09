@@ -23,6 +23,19 @@ export function createSupabaseAdminClient() {
     throw new SupabaseConfigurationError(missingVariables);
   }
 
+  // Fail closed if authenticated requests and privileged writes target different
+  // projects. This also prevents local testing from touching a hosted project.
+  const publicUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
+  if (publicUrl) {
+    try {
+      if (new URL(publicUrl).origin !== new URL(supabaseUrl).origin) {
+        throw new Error("Supabase project mismatch");
+      }
+    } catch {
+      throw new SupabaseConfigurationError(["SUPABASE_URL must match NEXT_PUBLIC_SUPABASE_URL"]);
+    }
+  }
+
   return createClient(supabaseUrl, serviceRoleKey, {
     auth: {
       autoRefreshToken: false,

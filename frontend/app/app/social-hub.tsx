@@ -1,0 +1,466 @@
+"use client";
+
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import type { CallHistoryRow, PostRow, ProfileDetails, ProfileRow } from "@/lib/supabase/database.types";
+import { createSupabaseBrowserClient } from "@/lib/supabase/browser";
+import { ProfileConnectionsDialog } from "./profile-connections-dialog";
+
+type ProfileView = ProfileRow & { avatar_url: string | null };
+type Peer = { user_id: string; display_name: string; chatter_tag: string | null; avatar_url: string | null };
+type PostItem = PostRow & {
+  author: Peer | null;
+  media_url: string | null;
+  like_count: number | null;
+  liked_by_me: boolean;
+  saved_by_me: boolean;
+};
+type CallItem = CallHistoryRow & { peer: Peer | null };
+type HubView = "feed" | "profile" | "calls";
+type PrivacySettings = {
+  last_seen_visibility: "everyone" | "contacts" | "nobody";
+  online_visibility: "everyone" | "contacts" | "nobody";
+  profile_photo_visibility: "everyone" | "contacts" | "nobody";
+  about_visibility: "everyone" | "contacts" | "nobody";
+  read_receipts_enabled: boolean;
+};
+
+async function hubApi<T>(path: string, init?: RequestInit): Promise<T> {
+  const response = await fetch(path, {
+    cache: "no-store",
+    credentials: "same-origin",
+    ...init,
+    headers: { ...(init?.body ? { "Content-Type": "application/json" } : {}), ...init?.headers },
+  });
+  const result = await response.json().catch(() => ({})) as { error?: string; message?: string };
+  if (!response.ok) throw new Error(result.message ?? result.error ?? "We could not complete that action.");
+  return result as T;
+}
+
+function initials(name: string) {
+  return name.trim().split(/\s+/).slice(0, 2).map((part) => part[0]?.toUpperCase() ?? "").join("") || "C";
+}
+
+function Avatar({ name, src, size = "h-11 w-11" }: { name: string; src?: string | null; size?: string }) {
+  return <span className={`relative inline-flex shrink-0 items-center justify-center overflow-hidden rounded-full bg-[#2C2844] font-semibold text-[#c7bdff] ${size}`} aria-hidden="true">
+    {initials(name)}
+    {/* eslint-disable-next-line @next/next/no-img-element -- User avatars use short lived Supabase URLs. */}
+    {src && <img src={src} alt="" className="absolute inset-0 h-full w-full object-cover" />}
+  </span>;
+}
+
+function formatDuration(seconds: number) {
+  if (seconds < 60) return `${seconds}s`;
+  const minutes = Math.floor(seconds / 60);
+  const remainingSeconds = seconds % 60;
+  return remainingSeconds ? `${minutes}m ${remainingSeconds}s` : `${minutes}m`;
+}
+
+export function SocialHub({
+  view,
+  currentUserId,
+  profile,
+  onEditProfile,
+  onNavigate,
+  onOpenChats,
+}: {
+  view: HubView;
+  currentUserId: string;
+  profile: ProfileView;
+  onEditProfile: () => void;
+  onNavigate: (view: HubView) => void;
+  onOpenChats: () => void;
+}) {
+  const [posts, setPosts] = useState<PostItem[]>([]);
+  const [calls, setCalls] = useState<CallItem[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [postFilter, setPostFilter] = useState<"all" | "trending" | "reels">("all");
+  const [profileTab, setProfileTab] = useState<"posts" | "reels" | "saved">("posts");
+  const [composeOpen, setComposeOpen] = useState(false);
+  const [connectionList, setConnectionList] = useState<"followers" | "following" | null>(null);
+  const [profileStats, setProfileStats] = useState<ProfileDetails | null>(null);
+  const [ownPostCount, setOwnPostCount] = useState<number | null>(null);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [privacySettings, setPrivacySettings] = useState<PrivacySettings | null>(null);
+  const [settingsLoading, setSettingsLoading] = useState(false);
+  const [settingsSaving, setSettingsSaving] = useState(false);
+  const [settingsError, setSettingsError] = useState("");
+  const [selectedPost, setSelectedPost] = useState<PostItem | null>(null);
+  const [postKind, setPostKind] = useState<"post" | "reel">("post");
+  const [caption, setCaption] = useState("");
+  const [mediaFile, setMediaFile] = useState<File | null>(null);
+  const [audience, setAudience] = useState<"everyone" | "selected">("everyone");
+  const [followers, setFollowers] = useState<Peer[]>([]);
+  const [followersLoaded, setFollowersLoaded] = useState(false);
+  const [recipientIds, setRecipientIds] = useState<string[]>([]);
+  const [hideLikes, setHideLikes] = useState(false);
+  const [composeBusy, setComposeBusy] = useState(false);
+  const [composeError, setComposeError] = useState("");
+  const [activityBusyId, setActivityBusyId] = useState("");
+  const mediaInputRef = useRef<HTMLInputElement>(null);
+
+  const visiblePosts = useMemo(() => {
+    if (view === "feed") {
+      const filtered = posts.filter((post) => postFilter !== "reels" || post.post_type === "reel");
+      return postFilter === "trending"
+        ? [...filtered].sort((left, right) => (right.like_count ?? 0) - (left.like_count ?? 0) || Date.parse(right.created_at) - Date.parse(left.created_at))
+        : filtered;
+    }
+    if (profileTab === "saved") return posts;
+    return posts.filter((post) => profileTab === "reels" ? post.post_type === "reel" : post.post_type === "post");
+  }, [posts, postFilter, profileTab, view]);
+
+  const loadPosts = useCallback(async () => {
+    const saved = view === "profile" && profileTab === "saved";
+    const path = saved ? "/api/v1/posts?saved=true" : view === "profile" ? `/api/v1/posts?profileId=${currentUserId}` : "/api/v1/posts";
+    const result = await hubApi<{ posts: PostItem[] }>(path);
+    setPosts(result.posts);
+    if (view === "profile" && !saved) setOwnPostCount(result.posts.length);
+  }, [currentUserId, profileTab, view]);
+
+  const loadCalls = useCallback(async () => {
+    const result = await hubApi<{ calls: CallItem[] }>("/api/v1/call-history");
+    setCalls(result.calls);
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    setLoading(true);
+    setError("");
+    const tasks: Promise<void>[] = [];
+    if (view === "feed" || view === "profile") tasks.push(loadPosts());
+    if (view === "calls") tasks.push(loadCalls());
+    if (view === "profile" && profile.chatter_tag) {
+      tasks.push(hubApi<{ profile: ProfileDetails }>(`/api/v1/profiles/${currentUserId}?tag=${encodeURIComponent(profile.chatter_tag)}`)
+        .then((result) => { if (active) setProfileStats(result.profile); }));
+    }
+    void Promise.all(tasks).catch((loadError) => {
+      if (active) setError(loadError instanceof Error ? loadError.message : "We could not load this section.");
+    }).finally(() => { if (active) setLoading(false); });
+    return () => { active = false; };
+  }, [currentUserId, loadCalls, loadPosts, profile.chatter_tag, view]);
+
+  useEffect(() => {
+    if (!composeOpen || audience !== "selected") return;
+    let active = true;
+    setFollowersLoaded(false);
+    setComposeError("");
+    void (async () => {
+      try {
+        const results: Peer[] = [];
+        let offset = 0;
+        let hasMore = true;
+        while (hasMore && results.length < 200) {
+          const page = await hubApi<{ connections: Array<{ user_id: string; display_name: string; chatter_tag: string | null; avatar_url?: string | null }>; hasMore: boolean }>(
+            `/api/v1/profiles/${currentUserId}/connections?type=followers&offset=${offset}`,
+          );
+          results.push(...page.connections.slice(0, 200 - results.length).map((person) => ({ ...person, avatar_url: person.avatar_url ?? null })));
+          hasMore = page.hasMore;
+          offset += page.connections.length;
+        }
+        if (active) { setFollowers(results); setFollowersLoaded(true); }
+      } catch (loadError) {
+        if (active) { setComposeError(loadError instanceof Error ? loadError.message : "We could not load followers."); setFollowersLoaded(true); }
+      }
+    })();
+    return () => { active = false; };
+  }, [audience, composeOpen, currentUserId]);
+
+  useEffect(() => {
+    if (view !== "calls") return;
+    const timer = window.setInterval(() => { void loadCalls().catch(() => undefined); }, 15_000);
+    return () => window.clearInterval(timer);
+  }, [loadCalls, view]);
+
+  useEffect(() => {
+    if (view !== "profile" || profileTab !== "saved") return;
+    void loadPosts().catch((loadError) => setError(loadError instanceof Error ? loadError.message : "We could not load saved posts."));
+  }, [loadPosts, profileTab, view]);
+
+  async function refresh() {
+    setError("");
+    try {
+      if (view === "calls") await loadCalls();
+      else await loadPosts();
+    } catch (loadError) {
+      setError(loadError instanceof Error ? loadError.message : "We could not refresh this section.");
+    }
+  }
+
+  async function openSettings() {
+    setSettingsOpen(true);
+    setSettingsLoading(true);
+    setSettingsError("");
+    try {
+      const result = await hubApi<{ settings: PrivacySettings }>("/api/v1/settings/privacy");
+      setPrivacySettings(result.settings);
+    } catch (loadError) {
+      setSettingsError(loadError instanceof Error ? loadError.message : "We could not load privacy settings.");
+    } finally {
+      setSettingsLoading(false);
+    }
+  }
+
+  async function savePrivacySetting<K extends keyof PrivacySettings>(field: K, value: PrivacySettings[K]) {
+    setSettingsSaving(true);
+    setSettingsError("");
+    try {
+      const result = await hubApi<{ settings: PrivacySettings }>("/api/v1/settings/privacy", {
+        method: "PATCH", body: JSON.stringify({ [field]: value }),
+      });
+      setPrivacySettings(result.settings);
+    } catch (saveError) {
+      setSettingsError(saveError instanceof Error ? saveError.message : "We could not save that setting.");
+    } finally {
+      setSettingsSaving(false);
+    }
+  }
+
+  async function publish(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!mediaFile) { setComposeError("Choose a photo or video first."); return; }
+    if (postKind === "reel" && !mediaFile.type.startsWith("video/")) { setComposeError("A reel needs a video file."); return; }
+    if (mediaFile.size > 50 * 1024 * 1024) { setComposeError("Photos and videos must be 50 MB or smaller."); return; }
+    if (audience === "selected" && recipientIds.length === 0) { setComposeError("Choose at least one follower."); return; }
+    setComposeBusy(true);
+    setComposeError("");
+    const id = crypto.randomUUID();
+    const path = `${currentUserId}/${id}/media`;
+    const supabase = createSupabaseBrowserClient();
+    let uploaded = false;
+    try {
+      const { error: uploadError } = await supabase.storage.from("user-posts").upload(path, mediaFile, {
+        cacheControl: "3600", contentType: mediaFile.type, upsert: false,
+      });
+      if (uploadError) throw new Error("We could not upload that file.");
+      uploaded = true;
+      await hubApi("/api/v1/posts", {
+        method: "POST",
+        body: JSON.stringify({
+          id, postType: postKind, caption: caption.trim(), mediaPath: path,
+          mediaMimeType: mediaFile.type, mediaSize: mediaFile.size, audience, hideLikeCount: hideLikes,
+          recipientIds: audience === "selected" ? recipientIds : [],
+        }),
+      });
+      setOwnPostCount((count) => count === null ? count : count + 1);
+      setComposeOpen(false);
+      setCaption("");
+      setMediaFile(null);
+      setRecipientIds([]);
+      setAudience("everyone");
+      setHideLikes(false);
+      await loadPosts();
+    } catch (publishError) {
+      if (uploaded) await supabase.storage.from("user-posts").remove([path]);
+      setComposeError(publishError instanceof Error ? publishError.message : "We could not publish this post.");
+    } finally {
+      setComposeBusy(false);
+    }
+  }
+
+  async function updatePostAction(post: PostItem, action: "like" | "save") {
+    const key = `${post.id}:${action}`;
+    setActivityBusyId(key);
+    setError("");
+    try {
+      if (action === "like") {
+        await hubApi(`/api/v1/posts/${post.id}/like`, { method: "POST", body: JSON.stringify({ liked: !post.liked_by_me }) });
+        setPosts((current) => current.map((item) => item.id !== post.id ? item : {
+          ...item,
+          liked_by_me: !item.liked_by_me,
+          like_count: item.like_count === null ? null : Math.max(0, item.like_count + (item.liked_by_me ? -1 : 1)),
+        }));
+      } else {
+        await hubApi(`/api/v1/posts/${post.id}/save`, { method: "POST", body: JSON.stringify({ saved: !post.saved_by_me }) });
+        setPosts((current) => current.filter((item) => !(view === "profile" && profileTab === "saved" && item.id === post.id))
+          .map((item) => item.id === post.id ? { ...item, saved_by_me: !item.saved_by_me } : item));
+      }
+    } catch (actionError) {
+      setError(actionError instanceof Error ? actionError.message : "We could not update that post.");
+    } finally {
+      setActivityBusyId("");
+    }
+  }
+
+  async function toggleLikeVisibility(post: PostItem) {
+    setActivityBusyId(post.id);
+    try {
+      await hubApi(`/api/v1/posts/${post.id}`, { method: "PATCH", body: JSON.stringify({ hideLikeCount: !post.hide_like_count }) });
+      setPosts((current) => current.map((item) => item.id === post.id ? { ...item, hide_like_count: !item.hide_like_count } : item));
+    } catch (actionError) {
+      setError(actionError instanceof Error ? actionError.message : "We could not update likes visibility.");
+    } finally {
+      setActivityBusyId("");
+    }
+  }
+
+  async function deletePost(post: PostItem) {
+    if (!window.confirm("Delete this post permanently?")) return;
+    setActivityBusyId(post.id);
+    try {
+      await hubApi(`/api/v1/posts/${post.id}`, { method: "DELETE" });
+      setPosts((current) => current.filter((item) => item.id !== post.id));
+      if (post.user_id === currentUserId) setOwnPostCount((count) => count === null ? count : Math.max(0, count - 1));
+      setSelectedPost(null);
+    } catch (actionError) {
+      setError(actionError instanceof Error ? actionError.message : "We could not delete this post.");
+    } finally {
+      setActivityBusyId("");
+    }
+  }
+
+  async function downloadPost(post: PostItem) {
+    try {
+      const { url } = await hubApi<{ url: string }>(`/api/v1/posts/${post.id}/download`);
+      const anchor = document.createElement("a");
+      anchor.href = url;
+      anchor.rel = "noreferrer";
+      anchor.download = `${post.post_type}-${post.id}`;
+      document.body.append(anchor);
+      anchor.click();
+      anchor.remove();
+    } catch (downloadError) {
+      setError(downloadError instanceof Error ? downloadError.message : "We could not download this post.");
+    }
+  }
+
+  function renderPost(post: PostItem, expanded = false) {
+    const own = post.user_id === currentUserId;
+    const authorName = post.author?.display_name ?? (own ? profile.display_name : "Chatterbox member");
+    return <article key={post.id} className="overflow-hidden rounded-3xl border border-[#2B3436] bg-[#151B1D] shadow-lg">
+      <header className="flex items-center gap-3 px-4 py-3 sm:px-5">
+        <Avatar name={authorName} src={post.author?.avatar_url ?? (own ? profile.avatar_url : null)} size="h-10 w-10" />
+        <div className="min-w-0 flex-1"><p className="truncate text-sm font-semibold text-[#edf3f1]">{authorName}</p><p className="text-xs text-[#98a4a1]">{post.author?.chatter_tag ? `@${post.author.chatter_tag} · ` : ""}{post.post_type === "reel" ? "Reel" : "Post"} · {new Date(post.created_at).toLocaleDateString()}</p></div>
+        {own && <button type="button" disabled={activityBusyId === post.id} onClick={() => void toggleLikeVisibility(post)} className="rounded-lg px-2 py-1 text-[11px] text-[#c6cbd0] hover:bg-white/5">{post.hide_like_count ? "Show likes" : "Hide likes"}</button>}
+      </header>
+      <div className={`${expanded ? "max-h-[72vh]" : "max-h-[640px]"} flex min-h-44 items-center justify-center overflow-hidden bg-black`}>
+        {post.media_url && post.media_mime_type.startsWith("video/")
+          ? <video src={post.media_url} controls playsInline preload="metadata" className="max-h-[72vh] max-w-full object-contain" />
+          : post.media_url
+            ? /* eslint-disable-next-line @next/next/no-img-element -- Post media uses private, signed Supabase URLs. */ <img src={post.media_url} alt={post.caption || "Chatterbox post"} className="max-h-[72vh] w-full object-contain" />
+            : <p className="p-8 text-sm text-white/70">Media is unavailable.</p>}
+      </div>
+      <div className="px-4 py-3 sm:px-5">
+        <div className="flex items-center gap-2">
+          <button type="button" aria-pressed={post.liked_by_me} disabled={activityBusyId === `${post.id}:like`} onClick={() => void updatePostAction(post, "like")} className={`rounded-lg px-2.5 py-1.5 text-sm font-semibold ${post.liked_by_me ? "text-rose-400" : "text-[#d5dcda] hover:bg-white/5"}`}>{post.liked_by_me ? "♥ Liked" : "♡ Like"}</button>
+          <span className="text-xs text-[#9ea9a6]">{post.like_count === null ? "Likes hidden" : `${post.like_count} ${post.like_count === 1 ? "like" : "likes"}`}</span>
+          <span className="flex-1" />
+          <button type="button" aria-pressed={post.saved_by_me} disabled={activityBusyId === `${post.id}:save`} onClick={() => void updatePostAction(post, "save")} className="rounded-lg px-2.5 py-1.5 text-xs font-semibold text-[#c7bdff] hover:bg-white/5">{post.saved_by_me ? "Saved" : "Save"}</button>
+          <button type="button" onClick={() => void downloadPost(post)} className="rounded-lg px-2.5 py-1.5 text-xs font-semibold text-[#c7bdff] hover:bg-white/5">Download</button>
+          {own && <button type="button" disabled={activityBusyId === post.id} onClick={() => void deletePost(post)} className="rounded-lg px-2.5 py-1.5 text-xs font-semibold text-rose-300 hover:bg-rose-400/10">Delete</button>}
+        </div>
+        {post.caption && <p className="mt-2 whitespace-pre-wrap break-words text-sm leading-6 text-[#e5e9e7]"><strong className="mr-2">{authorName}</strong>{post.caption}</p>}
+        {own && <p className="mt-2 text-[10px] text-[#879390]">Audience: {post.audience === "everyone" ? "Everyone on Chatterbox" : "Selected followers"}</p>}
+      </div>
+    </article>;
+  }
+
+  const emptyMessage = view === "profile"
+    ? profileTab === "saved" ? "Posts you save will be collected here." : profileTab === "reels" ? "Your reels will appear here." : "Share your first campus moment."
+    : postFilter === "reels" ? "Reels from people in your Chatterbox community will appear here." : "Be the first to share a campus moment.";
+
+  return <section className="flex min-h-0 flex-1 flex-col overflow-hidden bg-[#101617]" aria-label={view === "calls" ? "Call history" : view === "profile" ? "Your profile" : "Feed"}>
+    <header className="flex flex-wrap items-center gap-3 border-b border-[#283133] px-5 py-4 sm:px-8">
+      <div className="min-w-0 flex-1"><p className="text-[10px] font-bold uppercase tracking-[0.18em] text-[#9c91ff]">Chatterbox campus</p><h1 className="mt-1 text-xl font-bold text-[#eff4f2]">{view === "calls" ? "Call history" : view === "profile" ? "Your profile" : "Campus feed"}</h1></div>
+      {view === "feed" && <>
+        <div className="flex rounded-xl bg-[#1b2224] p-1" role="group" aria-label="Filter feed">
+          {(["all", "trending", "reels"] as const).map((filter) => <button key={filter} type="button" onClick={() => setPostFilter(filter)} aria-pressed={postFilter === filter} className={`rounded-lg px-2.5 py-2 text-xs font-semibold ${postFilter === filter ? "bg-[#39346b] text-white" : "text-[#9aa5a2]"}`}>{filter === "all" ? "For you" : filter === "trending" ? "Trending" : "Reels"}</button>)}
+        </div>
+        <button type="button" onClick={() => { setComposeError(""); setComposeOpen(true); }} className="rounded-xl bg-[#7164e8] px-4 py-2.5 text-xs font-bold text-white hover:bg-[#5b4ed0]">＋ Create</button>
+      </>}
+      {view === "profile" && <><button type="button" onClick={onEditProfile} className="rounded-xl border border-[#3a4143] px-3 py-2.5 text-xs font-semibold text-[#e7edeb] hover:bg-white/5">Edit profile</button><button type="button" onClick={() => void openSettings()} className="rounded-xl border border-[#3a4143] px-3 py-2.5 text-xs font-semibold text-[#e7edeb] hover:bg-white/5">Settings</button></>}
+      {view === "calls" && <button type="button" onClick={() => void refresh()} className="rounded-xl border border-[#3a4143] px-3 py-2 text-xs font-semibold text-[#e7edeb] hover:bg-white/5">Refresh</button>}
+    </header>
+
+    {error && <p role="alert" className="mx-5 mt-4 rounded-xl border border-rose-900/50 bg-rose-950/30 px-4 py-3 text-sm text-rose-200 sm:mx-8">{error}</p>}
+
+    {view === "profile" && <>
+      <div className="border-b border-[#283133] px-5 py-6 sm:px-10 sm:py-9">
+        <div className="mx-auto flex max-w-4xl items-center gap-5 sm:gap-12">
+          <Avatar name={profile.display_name} src={profile.avatar_url} size="h-20 w-20 sm:h-32 sm:w-32" />
+          <div className="min-w-0 flex-1">
+            <div className="flex flex-wrap items-center gap-3"><h2 className="text-lg font-bold text-white sm:text-2xl">{profile.display_name}</h2><span className="text-sm text-[#a7a2c3]">@{profile.chatter_tag}</span></div>
+            <div className="mt-4 flex gap-5 text-sm text-[#e2e8e6] sm:gap-9">
+              <span><strong>{profileStats?.follower_count ?? "…"}</strong> followers</span>
+              <span><strong>{profileStats?.following_count ?? "…"}</strong> following</span>
+              <span><strong>{ownPostCount ?? posts.filter((post) => post.user_id === currentUserId).length}</strong> posts</span>
+            </div>
+            {profile.about && <p className="mt-4 max-w-xl whitespace-pre-wrap text-sm leading-6 text-[#c3ccca]">{profile.about}</p>}
+            {!!profile.links?.length && <div className="mt-3 flex flex-wrap gap-x-4 gap-y-2">{profile.links.map((link) => <a key={link} href={link} target="_blank" rel="noreferrer" className="max-w-full truncate text-xs font-semibold text-[#b6adff] underline-offset-4 hover:underline">↗ {new URL(link).hostname}</a>)}</div>}
+          </div>
+        </div>
+        <div className="mx-auto mt-5 flex max-w-4xl gap-2">
+          <button type="button" onClick={() => setConnectionList("followers")} className="rounded-lg border border-[#343d3f] px-3 py-2 text-xs font-semibold text-[#dfe5e3]">View followers</button>
+          <button type="button" onClick={() => setConnectionList("following")} className="rounded-lg border border-[#343d3f] px-3 py-2 text-xs font-semibold text-[#dfe5e3]">View following</button>
+          <button type="button" onClick={() => { setComposeError(""); setComposeOpen(true); }} className="rounded-lg bg-[#7164e8] px-3 py-2 text-xs font-semibold text-white">＋ Create post or reel</button>
+        </div>
+      </div>
+      <div className="flex justify-center gap-7 border-b border-[#283133] px-4">
+        {(["posts", "reels", "saved"] as const).map((tab) => <button key={tab} type="button" onClick={() => setProfileTab(tab)} aria-pressed={profileTab === tab} className={`border-b-2 px-2 py-3 text-[11px] font-bold uppercase tracking-[0.14em] ${profileTab === tab ? "border-[#a99fff] text-white" : "border-transparent text-[#88928f]"}`}>{tab}</button>)}
+      </div>
+    </>}
+
+    <div className="min-h-0 flex-1 overflow-y-auto px-4 py-5 sm:px-8 sm:py-7">
+      {loading && <p className="py-12 text-center text-sm text-[#9ca7a4]">Loading…</p>}
+      {!loading && view !== "calls" && visiblePosts.length === 0 && <div className="mx-auto max-w-sm py-16 text-center"><div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-[#24213b] text-2xl text-[#b9afff]">{view === "profile" && profileTab === "saved" ? "▣" : "＋"}</div><h2 className="mt-4 text-lg font-bold text-white">{view === "profile" && profileTab === "saved" ? "Nothing saved yet" : view === "profile" ? "Start your profile" : "Nothing in your feed yet"}</h2><p className="mt-2 text-sm leading-6 text-[#9aa5a2]">{emptyMessage}</p>{view === "profile" && profileTab !== "saved" && <button type="button" onClick={() => setComposeOpen(true)} className="mt-5 rounded-xl bg-[#7164e8] px-4 py-2.5 text-xs font-bold text-white">Create a post</button>}</div>}
+      {!loading && view === "feed" && visiblePosts.length > 0 && <div className="mx-auto grid max-w-2xl gap-5">{visiblePosts.map((post) => renderPost(post))}</div>}
+      {!loading && view === "profile" && visiblePosts.length > 0 && <div className="mx-auto grid max-w-4xl grid-cols-3 gap-1.5 sm:gap-3">{visiblePosts.map((post) => <button key={post.id} type="button" onClick={() => setSelectedPost(post)} aria-label={`Open ${post.post_type} by ${profile.display_name}`} className="group relative aspect-square overflow-hidden rounded-lg bg-black">
+        {post.media_url && post.media_mime_type.startsWith("video/") ? <video src={post.media_url} muted playsInline preload="metadata" className="h-full w-full object-cover" /> : post.media_url ? /* eslint-disable-next-line @next/next/no-img-element -- Post previews use private, signed Supabase URLs. */ <img src={post.media_url} alt={post.caption || "Post preview"} className="h-full w-full object-cover" /> : <span className="flex h-full items-center justify-center text-xs text-white">Unavailable</span>}
+        <span className="absolute inset-0 flex items-center justify-center gap-2 bg-black/55 text-sm font-semibold text-white opacity-0 transition group-hover:opacity-100">♥ {post.like_count ?? "—"}</span>
+        {post.post_type === "reel" && <span className="absolute right-2 top-2 rounded-md bg-black/50 px-2 py-1 text-[9px] font-bold uppercase text-white">Reel</span>}
+      </button>)}</div>}
+      {!loading && view === "calls" && calls.length === 0 && <div className="py-16 text-center"><h2 className="text-lg font-bold text-white">No calls yet</h2><p className="mt-2 text-sm text-[#98a4a1]">Your incoming and outgoing audio and video calls will show up here.</p></div>}
+      {!loading && view === "calls" && calls.length > 0 && <div className="mx-auto max-w-3xl divide-y divide-[#283133] rounded-2xl border border-[#283133] bg-[#151B1D] px-4 sm:px-6">{calls.map((call) => {
+        const peerName = call.peer?.display_name ?? "Chatterbox contact";
+        const statusLabel = call.status === "missed" ? "Missed" : call.status === "declined" ? "Declined" : "Completed";
+        return <article key={call.id} className="flex items-center gap-3 py-4 sm:gap-4"><Avatar name={peerName} src={call.peer?.avatar_url} size="h-11 w-11" /><div className="min-w-0 flex-1"><p className="truncate text-sm font-semibold text-[#eef3f1]">{peerName}</p><p className="mt-1 text-xs text-[#9ba6a3]">{call.direction === "incoming" ? "Incoming" : "Outgoing"} {call.media_kind} call · {statusLabel}</p></div><div className="text-right"><time className="block text-xs text-[#cbd3d1]">{new Date(call.started_at).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}</time><span className="mt-1 block text-[10px] text-[#899491]">{call.status === "ended" ? formatDuration(call.duration_seconds) : "—"}</span></div></article>;
+      })}</div>}
+    </div>
+
+    {composeOpen && <div className="fixed inset-0 z-[65] flex items-center justify-center bg-black/65 p-4" role="presentation">
+      <form onSubmit={(event) => void publish(event)} role="dialog" aria-modal="true" aria-labelledby="create-post-title" className="flex max-h-[92vh] w-full max-w-xl flex-col overflow-hidden rounded-3xl border border-[#3b4244] bg-[#171d1f] text-[#eef3f1] shadow-2xl">
+        <header className="flex items-center justify-between border-b border-[#2d3537] px-5 py-4"><div><p className="text-[10px] font-bold uppercase tracking-[0.16em] text-[#aaa0ff]">Share a campus moment</p><h2 id="create-post-title" className="mt-1 text-xl font-bold">Create post or reel</h2></div><button type="button" onClick={() => setComposeOpen(false)} aria-label="Close" className="rounded-lg px-3 py-2 text-lg text-[#aab4b1] hover:bg-white/5">×</button></header>
+        <div className="space-y-4 overflow-y-auto px-5 py-5">
+          <div className="flex gap-2">{(["post", "reel"] as const).map((kind) => <button key={kind} type="button" onClick={() => setPostKind(kind)} aria-pressed={postKind === kind} className={`rounded-xl px-4 py-2 text-xs font-bold capitalize ${postKind === kind ? "bg-[#5a4fc3] text-white" : "bg-[#252d2f] text-[#aeb7b5]"}`}>{kind}</button>)}</div>
+          <input ref={mediaInputRef} type="file" accept={postKind === "reel" ? "video/mp4,video/webm" : "image/jpeg,image/png,image/webp,image/avif,video/mp4,video/webm"} className="sr-only" onChange={(event) => setMediaFile(event.target.files?.[0] ?? null)} />
+          <div className="flex items-center gap-3 rounded-2xl border border-dashed border-[#42494b] p-4"><span className="text-2xl">{mediaFile?.type.startsWith("video/") ? "▶" : "▧"}</span><div className="min-w-0 flex-1"><p className="truncate text-sm font-semibold">{mediaFile?.name ?? (postKind === "reel" ? "Choose a video for your reel" : "Choose a photo or video")}</p><p className="mt-1 text-xs text-[#929d9a]">Up to 50 MB · JPG, PNG, WebP, AVIF, MP4 or WebM</p></div><button type="button" onClick={() => mediaInputRef.current?.click()} className="rounded-lg bg-[#302d4c] px-3 py-2 text-xs font-bold text-[#d2ccff]">Choose file</button></div>
+          <label className="block text-sm font-semibold">Caption<textarea value={caption} onChange={(event) => setCaption(event.target.value)} maxLength={2200} rows={3} placeholder="What's happening on campus?" className="mt-2 w-full resize-y rounded-xl border border-[#374042] bg-[#101617] px-4 py-3 text-sm font-normal outline-none focus:border-[#9b91ff]" /></label>
+          <label className="block text-sm font-semibold">Who can see this?
+            <select value={audience} onChange={(event) => { setAudience(event.target.value as "everyone" | "selected"); setRecipientIds([]); setComposeError(""); }} className="mt-2 w-full rounded-xl border border-[#374042] bg-[#101617] px-3 py-3 text-sm font-normal">
+              <option value="everyone">Everyone on Chatterbox</option><option value="selected">Selected followers</option>
+            </select>
+          </label>
+          {audience === "selected" && <div className="max-h-40 space-y-1 overflow-y-auto rounded-xl border border-[#374042] p-2">
+            {followers.length === 0 ? <p className="p-2 text-xs text-[#98a4a1]">{composeError ? "Could not load followers." : followersLoaded ? "You do not have followers yet." : "Loading your followers…"}</p> : followers.map((follower) => <label key={follower.user_id} className="flex items-center gap-3 rounded-lg px-2 py-2 hover:bg-white/5"><input type="checkbox" checked={recipientIds.includes(follower.user_id)} disabled={!recipientIds.includes(follower.user_id) && recipientIds.length >= 200} onChange={(event) => setRecipientIds((current) => event.target.checked ? [...current, follower.user_id] : current.filter((id) => id !== follower.user_id))} className="accent-[#9185ff]" /><Avatar name={follower.display_name} src={follower.avatar_url} size="h-8 w-8" /><span className="min-w-0 flex-1 truncate text-xs">{follower.display_name}</span><span className="truncate text-[10px] text-[#8f9a97]">@{follower.chatter_tag}</span></label>)}
+          </div>}
+          <label className="flex items-start gap-3 rounded-xl border border-[#343c3e] px-3 py-3 text-xs"><input type="checkbox" checked={hideLikes} onChange={(event) => setHideLikes(event.target.checked)} className="mt-0.5 accent-[#9185ff]" /><span><strong className="block">Hide like count</strong><span className="mt-1 block text-[#96a19e]">You can change this setting after you publish.</span></span></label>
+          {composeError && <p role="alert" className="rounded-xl bg-rose-950/50 px-3 py-2 text-xs text-rose-200">{composeError}</p>}
+        </div>
+        <footer className="flex justify-end gap-2 border-t border-[#2d3537] px-5 py-4"><button type="button" onClick={() => setComposeOpen(false)} className="rounded-xl px-4 py-2.5 text-xs font-semibold text-[#b4bfbc]">Cancel</button><button type="submit" disabled={composeBusy || !mediaFile || (audience === "selected" && recipientIds.length === 0)} className="rounded-xl bg-[#7164e8] px-5 py-2.5 text-xs font-bold text-white disabled:opacity-45">{composeBusy ? "Publishing…" : "Publish"}</button></footer>
+      </form>
+    </div>}
+
+    {connectionList && <ProfileConnectionsDialog userId={currentUserId} listType={connectionList} onClose={() => setConnectionList(null)} />}
+    {settingsOpen && <div className="fixed inset-0 z-[66] flex items-center justify-center bg-black/65 p-4" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setSettingsOpen(false); }}>
+      <section role="dialog" aria-modal="true" aria-labelledby="privacy-settings-title" className="max-h-[92vh] w-full max-w-lg overflow-y-auto rounded-3xl border border-[#3b4244] bg-[#171d1f] p-5 text-[#eef3f1] shadow-2xl sm:p-7">
+        <header className="flex items-start justify-between gap-4"><div><p className="text-[10px] font-bold uppercase tracking-[0.16em] text-[#aaa0ff]">Your account</p><h2 id="privacy-settings-title" className="mt-1 text-xl font-bold">Privacy settings</h2></div><button type="button" onClick={() => setSettingsOpen(false)} aria-label="Close settings" className="rounded-lg px-3 py-2 text-lg text-[#aab4b1] hover:bg-white/5">×</button></header>
+        {settingsLoading && <p className="py-8 text-center text-sm text-[#9ca7a4]">Loading settings…</p>}
+        {!settingsLoading && privacySettings && <div className="mt-5 space-y-3">
+          {([
+            ["last_seen_visibility", "Last seen"], ["online_visibility", "Online status"],
+            ["profile_photo_visibility", "Profile photo"], ["about_visibility", "About"],
+          ] as const).map(([field, label]) => <label key={field} className="flex items-center gap-4 rounded-xl border border-[#30383a] px-3 py-3 text-sm"><span className="flex-1 font-medium">{label}</span><select value={privacySettings[field]} disabled={settingsSaving} onChange={(event) => void savePrivacySetting(field, event.target.value as PrivacySettings[typeof field])} className="rounded-lg border border-[#3a4244] bg-[#101617] px-3 py-2 text-xs"><option value="everyone">Everyone</option><option value="contacts">My contacts</option><option value="nobody">Nobody</option></select></label>)}
+          <label className="flex items-center gap-4 rounded-xl border border-[#30383a] px-3 py-3 text-sm"><span className="flex-1"><strong className="block font-medium">Read receipts</strong><span className="mt-1 block text-xs text-[#95a09d]">Let contacts know when you read their messages.</span></span><input type="checkbox" checked={privacySettings.read_receipts_enabled} disabled={settingsSaving} onChange={(event) => void savePrivacySetting("read_receipts_enabled", event.target.checked)} className="h-4 w-4 accent-[#9185ff]" /></label>
+        </div>}
+        {settingsError && <p role="alert" className="mt-4 rounded-xl bg-rose-950/50 px-3 py-2 text-xs text-rose-200">{settingsError}</p>}
+      </section>
+    </div>}
+    {selectedPost && <div className="fixed inset-0 z-[62] flex items-center justify-center bg-black/70 p-3" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setSelectedPost(null); }}><div className="max-h-[92vh] w-full max-w-2xl overflow-y-auto">{renderPost(posts.find((post) => post.id === selectedPost.id) ?? selectedPost, true)}<button type="button" onClick={() => setSelectedPost(null)} className="mt-3 w-full rounded-xl border border-white/20 py-2 text-sm font-semibold text-white">Close</button></div></div>}
+    <nav className="grid shrink-0 grid-cols-4 border-t border-[#283133] bg-[#151B1D] p-1.5 md:hidden" aria-label="Main navigation">
+      <button type="button" onClick={onOpenChats} className="rounded-xl py-2 text-[10px] font-semibold text-[#9fa9a6]">✉<span className="mt-0.5 block">Chats</span></button>
+      <button type="button" onClick={() => onNavigate("feed")} aria-current={view === "feed" ? "page" : undefined} className={`rounded-xl py-2 text-[10px] font-semibold ${view === "feed" ? "bg-[#302d4c] text-white" : "text-[#9fa9a6]"}`}>▧<span className="mt-0.5 block">Feed</span></button>
+      <button type="button" onClick={() => onNavigate("calls")} aria-current={view === "calls" ? "page" : undefined} className={`rounded-xl py-2 text-[10px] font-semibold ${view === "calls" ? "bg-[#302d4c] text-white" : "text-[#9fa9a6]"}`}>☎<span className="mt-0.5 block">Calls</span></button>
+      <button type="button" onClick={() => onNavigate("profile")} aria-current={view === "profile" ? "page" : undefined} className={`rounded-xl py-2 text-[10px] font-semibold ${view === "profile" ? "bg-[#302d4c] text-white" : "text-[#9fa9a6]"}`}>◎<span className="mt-0.5 block">Profile</span></button>
+    </nav>
+  </section>;
+}

@@ -190,6 +190,12 @@ export default function HomePage() {
 
           <div className="hidden items-center md:flex">
             <Link
+              href="/login"
+              className="mr-3 rounded-xl px-4 py-3 text-sm font-semibold text-[#5B4BDB] transition hover:bg-[#F4F1FF]"
+            >
+              Sign in
+            </Link>
+            <Link
               href="/#waitlist"
               className="rounded-xl bg-[#5B4BDB] px-5 py-3 text-sm font-semibold text-white shadow-sm transition hover:bg-[#4939C9] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#5B4BDB] focus-visible:ring-offset-2"
             >
@@ -224,6 +230,13 @@ export default function HomePage() {
                   {item.label}
                 </Link>
               ))}
+              <Link
+                href="/login"
+                onClick={() => setMobileOpen(false)}
+                className="mt-2 rounded-xl border border-[#DDD7FF] px-4 py-3 text-center text-sm font-semibold text-[#5B4BDB]"
+              >
+                Sign in
+              </Link>
               <Link
                 href="/#waitlist"
                 onClick={() => setMobileOpen(false)}
@@ -611,6 +624,11 @@ export default function HomePage() {
                   "Submitting the form sends a waitlist request to Chatterbox for consideration. It does not create an account, verify your email, or reserve a ChatterTag.",
               },
               {
+                question: "Are my chats end-to-end encrypted?",
+                answer:
+                  "Not yet. Messages and stored media are not end-to-end encrypted, so the service or database operators may be able to access them. Android screenshot protection does not change this. Please do not share sensitive information in this demo.",
+              },
+              {
                 question: "How will my information be handled?",
                 answer:
                   "The form sends the information you provide to the Chatterbox server for waitlist consideration. No email verification is currently performed. A privacy notice has not yet been published, so avoid submitting personal information until one is available.",
@@ -672,7 +690,7 @@ export default function HomePage() {
               />
             </Link>
             <p className="mt-4 max-w-xs text-sm leading-6 text-[#6C6591]">Messaging, made simple.</p>
-            <p className="mt-4 text-sm text-[#6C6591]">BuildCore Technologies Limited</p>
+            <p className="mt-4 text-sm font-semibold text-[#5B4BDB]">Developed by BuildCore Technologies</p>
           </div>
 
           <div>

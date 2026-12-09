@@ -76,10 +76,13 @@ grant public table access. No schema changes are part of this implementation.
 ## Local checks
 
 1. Copy `.env.example` to `.env.local` and fill it locally; never commit `.env.local`.
-2. Run `npm run dev` from `frontend/`.
-3. Run `npm test`, `npm run lint`, `npx tsc --noEmit`, and `npm run build`.
-4. An end-to-end persistence test requires an explicitly configured non-production
-   Supabase project and a test procedure that does not use real personal information.
+2. Run the local Supabase stack and point `.env.local` at it; do not use the
+   hosted `SUPABASE_URL` for this local test.
+3. Run `npm run dev` from `frontend/`.
+4. Run `npm test`, `npm run lint`, `npx tsc --noEmit`, and `npm run build`.
+5. Use the disposable local PostgreSQL integration runner for schema/RLS
+   verification. Hosted persistence testing requires separate approval and a
+   dedicated non-production project.
 
 ## Production blockers and limitations
 

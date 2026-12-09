@@ -1,0 +1,13 @@
+# Keep local secrets, generated output and machine state out of uploads.
+.env*
+!.env.example
+node_modules
+.next
+.vercel
+coverage
+*.log
+*.tsbuildinfo
+*.pem
+*.key
+*.p12
+*.pfx

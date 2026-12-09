@@ -1,0 +1,109 @@
+import { NextResponse } from "next/server";
+import { addProfilePhotoUrls } from "@/lib/supabase/profile-photos";
+import { databaseErrorResponse, getAuthenticatedContext, isUuid, readJsonBody } from "@/lib/supabase/request";
+
+const mediaPathPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\/[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\/media$/i;
+const mediaTypes = new Set(["image/jpeg", "image/png", "image/webp", "image/avif", "video/mp4", "video/webm"]);
+
+export async function GET(request: Request) {
+  const auth = await getAuthenticatedContext();
+  if (!auth.context) return auth.response;
+  const url = new URL(request.url);
+  const profileId = url.searchParams.get("profileId");
+  const savedOnly = url.searchParams.get("saved") === "true";
+  if (profileId && !isUuid(profileId)) return NextResponse.json({ error: "INVALID_INPUT", message: "That profile is invalid." }, { status: 400 });
+
+  let savedIds: string[] | null = null;
+  if (savedOnly) {
+    const { data, error } = await auth.context.supabase.from("saved_posts").select("post_id")
+      .eq("user_id", auth.context.user.id).order("created_at", { ascending: false }).limit(100);
+    if (error) return databaseErrorResponse("We could not load saved posts.");
+    savedIds = (data ?? []).map((item) => item.post_id);
+    if (!savedIds.length) return NextResponse.json({ posts: [] });
+  }
+
+  let query = auth.context.supabase.from("posts")
+    .select("id,user_id,post_type,caption,media_path,media_mime_type,media_size,audience,hide_like_count,created_at")
+    .order("created_at", { ascending: false }).limit(100);
+  if (profileId) query = query.eq("user_id", profileId);
+  if (savedIds) query = query.in("id", savedIds);
+  const { data, error } = await query;
+  if (error) return databaseErrorResponse("We could not load posts.");
+  const posts = data ?? [];
+  if (!posts.length) return NextResponse.json({ posts: [] });
+
+  const postIds = posts.map((post) => post.id);
+  const authorIds = Array.from(new Set(posts.map((post) => post.user_id)));
+  const [authorResult, likeResult, savedResult] = await Promise.all([
+    auth.context.supabase.rpc("list_visible_post_authors", { requested_post_ids: postIds }),
+    auth.context.supabase.from("post_likes").select("post_id,user_id").in("post_id", postIds),
+    auth.context.supabase.from("saved_posts").select("post_id").eq("user_id", auth.context.user.id).in("post_id", postIds),
+  ]);
+  if (authorResult.error || likeResult.error || savedResult.error) return databaseErrorResponse("We could not load post activity.");
+  const authorRows = (authorResult.data ?? []).filter((author) => authorIds.includes(author.user_id));
+  const authorsWithPhotos = await addProfilePhotoUrls(auth.context.supabase, authorRows);
+  const authorById = new Map(authorsWithPhotos.map((author) => [author.user_id, author]));
+  const likesByPost = new Map<string, typeof likeResult.data>();
+  for (const like of likeResult.data ?? []) likesByPost.set(like.post_id, [...(likesByPost.get(like.post_id) ?? []), like]);
+  const savedSet = new Set((savedResult.data ?? []).map((item) => item.post_id));
+  const enriched = await Promise.all(posts.map(async (post) => {
+    const { data: signed } = await auth.context!.supabase.storage.from("user-posts").createSignedUrl(post.media_path, 60 * 60);
+    const likes = likesByPost.get(post.id) ?? [];
+    return {
+      ...post,
+      author: authorById.get(post.user_id) ?? null,
+      media_url: signed?.signedUrl ?? null,
+      like_count: post.hide_like_count && post.user_id !== auth.context!.user.id ? null : likes.length,
+      liked_by_me: likes.some((like) => like.user_id === auth.context!.user.id),
+      saved_by_me: savedSet.has(post.id),
+    };
+  }));
+  return NextResponse.json({ posts: enriched });
+}
+
+export async function POST(request: Request) {
+  const auth = await getAuthenticatedContext();
+  if (!auth.context) return auth.response;
+  const body = await readJsonBody(request);
+  const id = typeof body?.id === "string" ? body.id : "";
+  const postType = body?.postType;
+  const caption = typeof body?.caption === "string" ? body.caption.trim() : "";
+  const mediaPath = typeof body?.mediaPath === "string" ? body.mediaPath : "";
+  const mediaMimeType = typeof body?.mediaMimeType === "string" ? body.mediaMimeType : "";
+  const mediaSize = typeof body?.mediaSize === "number" ? body.mediaSize : 0;
+  const audience = body?.audience;
+  const hideLikeCount = body?.hideLikeCount === true;
+  const recipientIds = Array.isArray(body?.recipientIds) ? body.recipientIds.filter((item): item is string => typeof item === "string") : [];
+  if (!isUuid(id) || (postType !== "post" && postType !== "reel") || caption.length > 2200
+    || audience !== "everyone" && audience !== "selected"
+    || mediaPath !== `${auth.context.user.id}/${id}/media` || !mediaPathPattern.test(mediaPath)
+    || !mediaTypes.has(mediaMimeType) || !Number.isInteger(mediaSize) || mediaSize < 1 || mediaSize > 50 * 1024 * 1024
+    || (postType === "reel" && !mediaMimeType.startsWith("video/"))
+    || recipientIds.length > 200 || recipientIds.some((recipientId) => !isUuid(recipientId))
+    || new Set(recipientIds).size !== recipientIds.length
+    || (audience === "selected" && recipientIds.length === 0)
+    || (audience === "everyone" && recipientIds.length > 0)) {
+    return NextResponse.json({ error: "INVALID_INPUT", message: "Choose a photo or video and a valid audience." }, { status: 400 });
+  }
+  const { data: objects, error: storageError } = await auth.context.supabase.storage.from("user-posts")
+    .list(`${auth.context.user.id}/${id}`, { limit: 5, search: "media" });
+  const uploaded = objects?.find((object) => object.name === "media");
+  if (storageError || !uploaded || uploaded.metadata?.size !== mediaSize || uploaded.metadata?.mimetype !== mediaMimeType) {
+    return NextResponse.json({ error: "POST_MEDIA_NOT_FOUND", message: "Upload the selected media and try again." }, { status: 400 });
+  }
+
+  const { data: post, error } = await auth.context.supabase.from("posts").insert({
+    id, user_id: auth.context.user.id, post_type: postType, caption, media_path: mediaPath,
+    media_mime_type: mediaMimeType, media_size: mediaSize, audience, hide_like_count: hideLikeCount,
+  }).select("id").single();
+  if (error || !post) return databaseErrorResponse("We could not publish this post.");
+  if (recipientIds.length) {
+    const { error: audienceError } = await auth.context.supabase.from("post_audience")
+      .insert(recipientIds.map((user_id) => ({ post_id: id, user_id })));
+    if (audienceError) {
+      await auth.context.supabase.from("posts").delete().eq("id", id);
+      return NextResponse.json({ error: "INVALID_AUDIENCE", message: "Choose people who currently follow you." }, { status: 400 });
+    }
+  }
+  return NextResponse.json({ id }, { status: 201 });
+}

@@ -7,24 +7,32 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
-    "test": "tsx --test tests/waitlist-backend.test.mjs"
+    "test": "tsx --test tests/waitlist-backend.test.mjs tests/calls.test.mjs tests/call-session.test.mjs ../backend/tests/database-foundation.test.mjs",
+    "test:database": "node ../backend/tests/run-postgres-integration.mjs",
+    "test:smoke": "node tests/authenticated-smoke.mjs"
   },
   "dependencies": {
-    "next": "16.4.3",
+    "@fontsource/poppins": "^5.3.0",
+    "@supabase/ssr": "^0.12.7",
+    "@supabase/supabase-js": "^2.90.0",
+    "build": "^0.1.4",
+    "next": "16.4.6",
+    "npm": "^12.2.3",
     "react": "19.3.0",
     "react-dom": "19.3.0",
-    "@supabase/supabase-js": "^2.90.0",
+    "run": "^2.1.14",
     "server-only": "^0.0.1"
   },
   "devDependencies": {
-    "@tailwindcss/turbopack": "^4",
+    "@tailwindcss/postcss": "^4.3.3",
     "@types/node": "^20",
     "@types/react": "^19",
     "@types/react-dom": "^19",
     "eslint": "^9",
     "eslint-config-next": "16.4.3",
+    "supabase": "^3.0.0",
     "tailwindcss": "^4",
-    "typescript": "^5",
-    "tsx": "^4.20.6"
+    "tsx": "^4.20.6",
+    "typescript": "^5"
   }
 }

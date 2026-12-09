@@ -146,13 +146,23 @@ export type UserStoryRow = {
 export type PostRow = {
   id: string;
   user_id: string;
-  post_type: "post" | "reel";
+  post_type: "post" | "reel" | "article";
   caption: string;
-  media_path: string;
-  media_mime_type: string;
-  media_size: number;
+  media_path: string | null;
+  media_mime_type: string | null;
+  media_size: number | null;
+  article_title: string | null;
+  article_body: string | null;
   audience: "everyone" | "selected";
   hide_like_count: boolean;
+  created_at: string;
+};
+
+export type PostCommentRow = {
+  id: string;
+  post_id: string;
+  user_id: string;
+  body: string;
   created_at: string;
 };
 
@@ -173,6 +183,7 @@ export type CallHistoryRow = {
 export type CallSessionRow = {
   id: string;
   conversation_id: string;
+  conference_id: string | null;
   caller_id: string;
   callee_id: string;
   media_kind: CallMediaKind;
@@ -220,7 +231,12 @@ export type Database = {
         Partial<ProfileRow> & { id: string },
         Partial<ProfileRow>
       >;
-      posts: Table<PostRow, Omit<PostRow, "created_at"> & { created_at?: string }, Partial<Pick<PostRow, "caption" | "hide_like_count">>>;
+      posts: Table<PostRow,
+        Omit<PostRow, "created_at" | "media_path" | "media_mime_type" | "media_size" | "article_title" | "article_body">
+          & Partial<Pick<PostRow, "media_path" | "media_mime_type" | "media_size" | "article_title" | "article_body">>
+          & { created_at?: string },
+        Partial<Pick<PostRow, "caption" | "hide_like_count" | "media_path" | "media_mime_type" | "media_size" | "article_title" | "article_body">>>;
+      post_comments: Table<PostCommentRow, Omit<PostCommentRow, "id" | "created_at"> & { id?: string; created_at?: string }, never>;
       post_audience: Table<{ post_id: string; user_id: string; created_at: string }, { post_id: string; user_id: string }, Record<string, never>>;
       post_likes: Table<{ post_id: string; user_id: string; created_at: string }, { post_id: string; user_id: string }, Record<string, never>>;
       saved_posts: Table<{ post_id: string; user_id: string; created_at: string }, { post_id: string; user_id: string }, Record<string, never>>;
@@ -649,9 +665,21 @@ export type Database = {
         Args: { requested_user_ids: string[] };
         Returns: Array<{ user_id: string; display_name: string; chatter_tag: string | null; avatar_path: string | null }>;
       };
+      list_visible_post_comment_authors: {
+        Args: { target_post_id: string };
+        Returns: Array<{ user_id: string; display_name: string; chatter_tag: string | null; avatar_path: string | null }>;
+      };
+      list_visible_post_comment_counts: {
+        Args: { requested_post_ids: string[] };
+        Returns: Array<{ post_id: string; comment_count: number }>;
+      };
       start_direct_call: {
         Args: { target_conversation_id: string; requested_media_kind: CallMediaKind };
         Returns: CallSessionRow;
+      };
+      start_group_calls: {
+        Args: { target_conversation_id: string; requested_callee_ids: string[]; requested_media_kind: CallMediaKind; requested_conference_id?: string | null };
+        Returns: CallSessionRow[];
       };
       respond_to_call: {
         Args: { target_call_id: string; requested_action: "accept" | "decline" | "end" };

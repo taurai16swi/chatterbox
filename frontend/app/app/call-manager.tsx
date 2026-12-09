@@ -6,6 +6,7 @@ import { ChatIcon } from "./chat-icon";
 import { createSupabaseBrowserClient } from "@/lib/supabase/browser";
 import { isStaleCallSession, isStartingOutgoingCall } from "@/lib/supabase/call-session";
 import type { CallMediaKind, CallSessionRow, CallSignalRow, ConversationSummary } from "@/lib/supabase/database.types";
+import { GroupCallManager } from "./group-call-manager";
 
 type CallStage = "incoming" | "calling" | "connecting" | "active";
 type ActiveCall = { session: CallSessionRow; peerName: string; stage: CallStage };
@@ -38,6 +39,7 @@ export function CallManager({
   const [callError, setCallError] = useState("");
   const [callNotice, setCallNotice] = useState("");
   const [busy, setBusy] = useState(false);
+  const [groupCallActive, setGroupCallActive] = useState(false);
   const [microphoneEnabled, setMicrophoneEnabled] = useState(true);
   const [cameraEnabled, setCameraEnabled] = useState(true);
   const [remoteStream, setRemoteStream] = useState<MediaStream | null>(null);
@@ -286,6 +288,10 @@ export function CallManager({
     if (!matchingConversation) return;
 
     const existing = activeCallRef.current;
+    if (!existing && groupCallActive && session.status === "ringing" && session.callee_id === currentUserId) {
+      void callApi(`/api/v1/calls/${session.id}`, { method: "PATCH", body: JSON.stringify({ action: "decline" }) }).catch(() => undefined);
+      return;
+    }
     if (isStaleCallSession(existing?.session ?? null, session)) return;
     if (existing && existing.session.id !== session.id) {
       if (session.status === "ringing" && session.callee_id === currentUserId) {
@@ -320,7 +326,7 @@ export function CallManager({
     }, Math.max(1000, Date.parse(session.expires_at) - Date.now()));
     updateActiveCall({ session, peerName: safeName(matchingConversation), stage: existing?.stage === "active" && session.status === "accepted" ? "active" : stage });
     setCallNotice("");
-  }, [cleanupLocalCall, currentUserId, updateActiveCall]);
+  }, [cleanupLocalCall, currentUserId, groupCallActive, updateActiveCall]);
 
   useEffect(() => {
     const supabase = createSupabaseBrowserClient();
@@ -372,7 +378,7 @@ export function CallManager({
   }, [cleanupLocalCall, currentUserId, handleCallSession]);
 
   async function startCall(mediaKind: CallMediaKind) {
-    if (!selectedConversation || selectedConversation.conversation_type !== "direct" || activeCallRef.current || busy) return;
+    if (!selectedConversation || selectedConversation.conversation_type !== "direct" || activeCallRef.current || groupCallActive || busy) return;
     setBusy(true);
     setCallError("");
     setCallNotice("");
@@ -521,7 +527,7 @@ export function CallManager({
   }
 
   const canCall = Boolean(selectedConversation?.conversation_type === "direct" && selectedConversation.other_user_id);
-  const hasActiveCall = Boolean(activeCall);
+  const hasActiveCall = Boolean(activeCall) || groupCallActive;
   const mediaLabel = activeCall?.session.media_kind === "video" ? "Video call" : "Voice call";
 
   const actions = (
@@ -579,6 +585,13 @@ export function CallManager({
       {actionsTarget && createPortal(actions, actionsTarget)}
       {typeof document !== "undefined" && callMessage && createPortal(callMessage, document.body)}
       {typeof document !== "undefined" && callDialog && createPortal(callDialog, document.body)}
+      <GroupCallManager
+        currentUserId={currentUserId}
+        conversations={conversations}
+        selectedConversation={selectedConversation}
+        disabled={Boolean(activeCall) || busy}
+        onActiveChange={setGroupCallActive}
+      />
     </>
   );
 }

@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
-import type { CallHistoryRow, PostRow, ProfileDetails, ProfileRow } from "@/lib/supabase/database.types";
+import type { CallHistoryRow, PostCommentRow, PostRow, ProfileDetails, ProfileRow } from "@/lib/supabase/database.types";
 import { createSupabaseBrowserClient } from "@/lib/supabase/browser";
 import { ProfileConnectionsDialog } from "./profile-connections-dialog";
 
@@ -11,9 +11,11 @@ type PostItem = PostRow & {
   author: Peer | null;
   media_url: string | null;
   like_count: number | null;
+  comment_count: number;
   liked_by_me: boolean;
   saved_by_me: boolean;
 };
+type PostComment = PostCommentRow & { author: Peer | null };
 type CallItem = CallHistoryRow & { peer: Peer | null };
 type HubView = "feed" | "profile" | "calls";
 type PrivacySettings = {
@@ -86,9 +88,16 @@ export function SocialHub({
   const [settingsSaving, setSettingsSaving] = useState(false);
   const [settingsError, setSettingsError] = useState("");
   const [selectedPost, setSelectedPost] = useState<PostItem | null>(null);
-  const [postKind, setPostKind] = useState<"post" | "reel">("post");
+  const [postKind, setPostKind] = useState<"post" | "reel" | "article">("post");
   const [caption, setCaption] = useState("");
+  const [articleTitle, setArticleTitle] = useState("");
+  const [articleBody, setArticleBody] = useState("");
   const [mediaFile, setMediaFile] = useState<File | null>(null);
+  const [postComments, setPostComments] = useState<PostComment[]>([]);
+  const [commentsLoading, setCommentsLoading] = useState(false);
+  const [commentDraft, setCommentDraft] = useState("");
+  const [commentBusy, setCommentBusy] = useState(false);
+  const [shareMessage, setShareMessage] = useState("");
   const [audience, setAudience] = useState<"everyone" | "selected">("everyone");
   const [followers, setFollowers] = useState<Peer[]>([]);
   const [followersLoaded, setFollowersLoaded] = useState(false);
@@ -98,6 +107,7 @@ export function SocialHub({
   const [composeError, setComposeError] = useState("");
   const [activityBusyId, setActivityBusyId] = useState("");
   const mediaInputRef = useRef<HTMLInputElement>(null);
+  const deepLinkedPostRef = useRef("");
 
   const visiblePosts = useMemo(() => {
     if (view === "feed") {
@@ -107,12 +117,13 @@ export function SocialHub({
         : filtered;
     }
     if (profileTab === "saved") return posts;
-    return posts.filter((post) => profileTab === "reels" ? post.post_type === "reel" : post.post_type === "post");
+    return posts.filter((post) => profileTab === "reels" ? post.post_type === "reel" : post.post_type === "post" || post.post_type === "article");
   }, [posts, postFilter, profileTab, view]);
 
   const loadPosts = useCallback(async () => {
     const saved = view === "profile" && profileTab === "saved";
-    const path = saved ? "/api/v1/posts?saved=true" : view === "profile" ? `/api/v1/posts?profileId=${currentUserId}` : "/api/v1/posts";
+    const sharedPostId = view === "feed" && typeof window !== "undefined" ? new URLSearchParams(window.location.search).get("post") : null;
+    const path = saved ? "/api/v1/posts?saved=true" : view === "profile" ? `/api/v1/posts?profileId=${currentUserId}` : sharedPostId ? `/api/v1/posts?post=${encodeURIComponent(sharedPostId)}` : "/api/v1/posts";
     const result = await hubApi<{ posts: PostItem[] }>(path);
     setPosts(result.posts);
     if (view === "profile" && !saved) setOwnPostCount(result.posts.length);
@@ -125,27 +136,36 @@ export function SocialHub({
 
   useEffect(() => {
     let active = true;
-    setLoading(true);
-    setError("");
-    const tasks: Promise<void>[] = [];
-    if (view === "feed" || view === "profile") tasks.push(loadPosts());
-    if (view === "calls") tasks.push(loadCalls());
-    if (view === "profile" && profile.chatter_tag) {
-      tasks.push(hubApi<{ profile: ProfileDetails }>(`/api/v1/profiles/${currentUserId}?tag=${encodeURIComponent(profile.chatter_tag)}`)
-        .then((result) => { if (active) setProfileStats(result.profile); }));
-    }
-    void Promise.all(tasks).catch((loadError) => {
-      if (active) setError(loadError instanceof Error ? loadError.message : "We could not load this section.");
-    }).finally(() => { if (active) setLoading(false); });
+    void Promise.resolve().then(async () => {
+      if (!active) return;
+      setLoading(true);
+      setError("");
+      const tasks: Promise<void>[] = [];
+      if (view === "feed" || view === "profile") tasks.push(loadPosts());
+      if (view === "calls") tasks.push(loadCalls());
+      if (view === "profile" && profile.chatter_tag) {
+        tasks.push(hubApi<{ profile: ProfileDetails }>(`/api/v1/profiles/${currentUserId}?tag=${encodeURIComponent(profile.chatter_tag)}`)
+          .then((result) => { if (active) setProfileStats(result.profile); }));
+      }
+      try {
+        await Promise.all(tasks);
+      } catch (loadError) {
+        if (active) setError(loadError instanceof Error ? loadError.message : "We could not load this section.");
+      } finally {
+        if (active) setLoading(false);
+      }
+    });
     return () => { active = false; };
   }, [currentUserId, loadCalls, loadPosts, profile.chatter_tag, view]);
 
   useEffect(() => {
     if (!composeOpen || audience !== "selected") return;
     let active = true;
-    setFollowersLoaded(false);
-    setComposeError("");
     void (async () => {
+      await Promise.resolve();
+      if (!active) return;
+      setFollowersLoaded(false);
+      setComposeError("");
       try {
         const results: Peer[] = [];
         let offset = 0;
@@ -173,8 +193,27 @@ export function SocialHub({
   }, [loadCalls, view]);
 
   useEffect(() => {
+    if (view !== "feed" || posts.length === 0) return;
+    const postId = new URLSearchParams(window.location.search).get("post");
+    if (!postId || deepLinkedPostRef.current === postId) return;
+    const target = posts.find((post) => post.id === postId);
+    if (!target) return;
+    const timer = window.setTimeout(() => {
+      deepLinkedPostRef.current = postId;
+      setSelectedPost(target);
+      setPostComments([]);
+      setCommentsLoading(true);
+      void hubApi<{ comments: PostComment[] }>(`/api/v1/posts/${target.id}/comments`)
+        .then((result) => setPostComments(result.comments))
+        .catch((loadError) => setError(loadError instanceof Error ? loadError.message : "We could not load comments."))
+        .finally(() => setCommentsLoading(false));
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [posts, view]);
+
+  useEffect(() => {
     if (view !== "profile" || profileTab !== "saved") return;
-    void loadPosts().catch((loadError) => setError(loadError instanceof Error ? loadError.message : "We could not load saved posts."));
+    void Promise.resolve().then(() => loadPosts()).catch((loadError) => setError(loadError instanceof Error ? loadError.message : "We could not load saved posts."));
   }, [loadPosts, profileTab, view]);
 
   async function refresh() {
@@ -218,9 +257,14 @@ export function SocialHub({
 
   async function publish(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!mediaFile) { setComposeError("Choose a photo or video first."); return; }
-    if (postKind === "reel" && !mediaFile.type.startsWith("video/")) { setComposeError("A reel needs a video file."); return; }
-    if (mediaFile.size > 50 * 1024 * 1024) { setComposeError("Photos and videos must be 50 MB or smaller."); return; }
+    if (postKind === "article") {
+      if (!articleTitle.trim() || articleTitle.trim().length > 180) { setComposeError("Add an article title of up to 180 characters."); return; }
+      if (!articleBody.trim() || articleBody.trim().length > 20_000) { setComposeError("Write an article of up to 20,000 characters."); return; }
+    } else {
+      if (!mediaFile) { setComposeError("Choose a photo or video first."); return; }
+      if (postKind === "reel" && !mediaFile.type.startsWith("video/")) { setComposeError("A reel needs a video file."); return; }
+      if (mediaFile.size > 50 * 1024 * 1024) { setComposeError("Photos and videos must be 50 MB or smaller."); return; }
+    }
     if (audience === "selected" && recipientIds.length === 0) { setComposeError("Choose at least one follower."); return; }
     setComposeBusy(true);
     setComposeError("");
@@ -229,22 +273,29 @@ export function SocialHub({
     const supabase = createSupabaseBrowserClient();
     let uploaded = false;
     try {
-      const { error: uploadError } = await supabase.storage.from("user-posts").upload(path, mediaFile, {
-        cacheControl: "3600", contentType: mediaFile.type, upsert: false,
-      });
-      if (uploadError) throw new Error("We could not upload that file.");
-      uploaded = true;
+      if (mediaFile && postKind !== "article") {
+        const { error: uploadError } = await supabase.storage.from("user-posts").upload(path, mediaFile, {
+          cacheControl: "3600", contentType: mediaFile.type, upsert: false,
+        });
+        if (uploadError) throw new Error("We could not upload that file.");
+        uploaded = true;
+      }
       await hubApi("/api/v1/posts", {
         method: "POST",
         body: JSON.stringify({
-          id, postType: postKind, caption: caption.trim(), mediaPath: path,
-          mediaMimeType: mediaFile.type, mediaSize: mediaFile.size, audience, hideLikeCount: hideLikes,
+          id, postType: postKind, caption: caption.trim(),
+          ...(postKind === "article" ? { articleTitle: articleTitle.trim(), articleBody: articleBody.trim() } : {
+            mediaPath: path, mediaMimeType: mediaFile?.type, mediaSize: mediaFile?.size,
+          }),
+          audience, hideLikeCount: hideLikes,
           recipientIds: audience === "selected" ? recipientIds : [],
         }),
       });
       setOwnPostCount((count) => count === null ? count : count + 1);
       setComposeOpen(false);
       setCaption("");
+      setArticleTitle("");
+      setArticleBody("");
       setMediaFile(null);
       setRecipientIds([]);
       setAudience("everyone");
@@ -324,34 +375,122 @@ export function SocialHub({
     }
   }
 
+  async function openPost(post: PostItem) {
+    setSelectedPost(post);
+    setCommentDraft("");
+    setPostComments([]);
+    setCommentsLoading(true);
+    try {
+      const result = await hubApi<{ comments: PostComment[] }>(`/api/v1/posts/${post.id}/comments`);
+      setPostComments(result.comments);
+    } catch (loadError) {
+      setError(loadError instanceof Error ? loadError.message : "We could not load comments.");
+    } finally {
+      setCommentsLoading(false);
+    }
+  }
+
+  async function publishComment(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!selectedPost || !commentDraft.trim() || commentBusy) return;
+    setCommentBusy(true);
+    try {
+      await hubApi(`/api/v1/posts/${selectedPost.id}/comments`, { method: "POST", body: JSON.stringify({ body: commentDraft.trim() }) });
+      const result = await hubApi<{ comments: PostComment[] }>(`/api/v1/posts/${selectedPost.id}/comments`);
+      setPostComments(result.comments);
+      setCommentDraft("");
+      setPosts((current) => current.map((post) => post.id === selectedPost.id ? { ...post, comment_count: result.comments.length } : post));
+    } catch (commentError) {
+      setError(commentError instanceof Error ? commentError.message : "We could not add your comment.");
+    } finally {
+      setCommentBusy(false);
+    }
+  }
+
+  async function deleteComment(comment: PostComment) {
+    if (!selectedPost) return;
+    try {
+      await hubApi(`/api/v1/posts/${selectedPost.id}/comments/${comment.id}`, { method: "DELETE" });
+      setPostComments((current) => current.filter((item) => item.id !== comment.id));
+      setPosts((current) => current.map((post) => post.id === selectedPost.id ? { ...post, comment_count: Math.max(0, post.comment_count - 1) } : post));
+    } catch (deleteError) {
+      setError(deleteError instanceof Error ? deleteError.message : "We could not delete that comment.");
+    }
+  }
+
+  async function sharePost(post: PostItem) {
+    const url = new URL("/app", window.location.origin);
+    url.searchParams.set("post", post.id);
+    const title = post.post_type === "article" ? post.article_title || "Chatterbox article" : `${post.author?.display_name ?? profile.display_name}'s Chatterbox post`;
+    const shareData = { title, text: post.caption || "See this post on Chatterbox", url: url.toString() };
+    try {
+      if (navigator.share) await navigator.share(shareData);
+      else {
+        await navigator.clipboard.writeText(url.toString());
+        setShareMessage("Post link copied to clipboard.");
+      }
+    } catch (shareError) {
+      if (shareError instanceof DOMException && shareError.name === "AbortError") return;
+      try {
+        await navigator.clipboard.writeText(url.toString());
+        setShareMessage("Post link copied to clipboard.");
+      } catch {
+        window.prompt("Copy this Chatterbox link", url.toString());
+      }
+    }
+  }
+
   function renderPost(post: PostItem, expanded = false) {
     const own = post.user_id === currentUserId;
     const authorName = post.author?.display_name ?? (own ? profile.display_name : "Chatterbox member");
+    const isArticle = post.post_type === "article";
+    const isVideo = Boolean(post.media_mime_type?.startsWith("video/"));
     return <article key={post.id} className="overflow-hidden rounded-3xl border border-[#2B3436] bg-[#151B1D] shadow-lg">
       <header className="flex items-center gap-3 px-4 py-3 sm:px-5">
         <Avatar name={authorName} src={post.author?.avatar_url ?? (own ? profile.avatar_url : null)} size="h-10 w-10" />
-        <div className="min-w-0 flex-1"><p className="truncate text-sm font-semibold text-[#edf3f1]">{authorName}</p><p className="text-xs text-[#98a4a1]">{post.author?.chatter_tag ? `@${post.author.chatter_tag} · ` : ""}{post.post_type === "reel" ? "Reel" : "Post"} · {new Date(post.created_at).toLocaleDateString()}</p></div>
+        <div className="min-w-0 flex-1"><p className="truncate text-sm font-semibold text-[#edf3f1]">{authorName}</p><p className="text-xs text-[#98a4a1]">{post.author?.chatter_tag ? `@${post.author.chatter_tag} · ` : ""}{isArticle ? "Article" : post.post_type === "reel" ? "Reel" : "Post"} · {new Date(post.created_at).toLocaleDateString()}</p></div>
         {own && <button type="button" disabled={activityBusyId === post.id} onClick={() => void toggleLikeVisibility(post)} className="rounded-lg px-2 py-1 text-[11px] text-[#c6cbd0] hover:bg-white/5">{post.hide_like_count ? "Show likes" : "Hide likes"}</button>}
       </header>
-      <div className={`${expanded ? "max-h-[72vh]" : "max-h-[640px]"} flex min-h-44 items-center justify-center overflow-hidden bg-black`}>
-        {post.media_url && post.media_mime_type.startsWith("video/")
+      {isArticle ? <div className="border-y border-[#2B3436] bg-gradient-to-br from-[#23203d] to-[#151b1d] px-6 py-8 sm:px-9">
+        <p className="text-[10px] font-bold uppercase tracking-[.18em] text-[#aaa0ff]">Campus article</p>
+        <h2 className="mt-3 text-2xl font-bold leading-tight text-white">{post.article_title}</h2>
+        <p className={`mt-4 whitespace-pre-wrap break-words text-sm leading-7 text-[#d3dbd8] ${expanded ? "" : "max-h-56 overflow-hidden"}`}>{post.article_body}</p>
+      </div> : <div className={`${expanded ? "max-h-[72vh]" : "max-h-[640px]"} flex min-h-44 items-center justify-center overflow-hidden bg-black`}>
+        {post.media_url && isVideo
           ? <video src={post.media_url} controls playsInline preload="metadata" className="max-h-[72vh] max-w-full object-contain" />
-          : post.media_url
-            ? /* eslint-disable-next-line @next/next/no-img-element -- Post media uses private, signed Supabase URLs. */ <img src={post.media_url} alt={post.caption || "Chatterbox post"} className="max-h-[72vh] w-full object-contain" />
+          : post.media_url ? (
+            /* eslint-disable-next-line @next/next/no-img-element -- Post media uses private, signed Supabase URLs. */
+            <img src={post.media_url} alt={post.caption || "Chatterbox post"} className="max-h-[72vh] w-full object-contain" />
+          )
             : <p className="p-8 text-sm text-white/70">Media is unavailable.</p>}
-      </div>
+      </div>}
       <div className="px-4 py-3 sm:px-5">
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <button type="button" aria-pressed={post.liked_by_me} disabled={activityBusyId === `${post.id}:like`} onClick={() => void updatePostAction(post, "like")} className={`rounded-lg px-2.5 py-1.5 text-sm font-semibold ${post.liked_by_me ? "text-rose-400" : "text-[#d5dcda] hover:bg-white/5"}`}>{post.liked_by_me ? "♥ Liked" : "♡ Like"}</button>
           <span className="text-xs text-[#9ea9a6]">{post.like_count === null ? "Likes hidden" : `${post.like_count} ${post.like_count === 1 ? "like" : "likes"}`}</span>
           <span className="flex-1" />
           <button type="button" aria-pressed={post.saved_by_me} disabled={activityBusyId === `${post.id}:save`} onClick={() => void updatePostAction(post, "save")} className="rounded-lg px-2.5 py-1.5 text-xs font-semibold text-[#c7bdff] hover:bg-white/5">{post.saved_by_me ? "Saved" : "Save"}</button>
-          <button type="button" onClick={() => void downloadPost(post)} className="rounded-lg px-2.5 py-1.5 text-xs font-semibold text-[#c7bdff] hover:bg-white/5">Download</button>
+          {post.media_path && <button type="button" onClick={() => void downloadPost(post)} className="rounded-lg px-2.5 py-1.5 text-xs font-semibold text-[#c7bdff] hover:bg-white/5">Download</button>}
+          <button type="button" onClick={() => void sharePost(post)} className="rounded-lg px-2.5 py-1.5 text-xs font-semibold text-[#c7bdff] hover:bg-white/5">Share</button>
           {own && <button type="button" disabled={activityBusyId === post.id} onClick={() => void deletePost(post)} className="rounded-lg px-2.5 py-1.5 text-xs font-semibold text-rose-300 hover:bg-rose-400/10">Delete</button>}
         </div>
+        <button type="button" onClick={() => void openPost(post)} className="mt-1 rounded-lg px-2 py-1.5 text-xs font-semibold text-[#bdb4ff] hover:bg-white/5">Comment · {post.comment_count}</button>
         {post.caption && <p className="mt-2 whitespace-pre-wrap break-words text-sm leading-6 text-[#e5e9e7]"><strong className="mr-2">{authorName}</strong>{post.caption}</p>}
         {own && <p className="mt-2 text-[10px] text-[#879390]">Audience: {post.audience === "everyone" ? "Everyone on Chatterbox" : "Selected followers"}</p>}
       </div>
+      {expanded && <section className="border-t border-[#2B3436] px-4 py-4 sm:px-5" aria-label="Comments">
+        <h3 className="text-sm font-bold text-white">Comments <span className="font-normal text-[#93a09d]">{postComments.length}</span></h3>
+        {commentsLoading && <p className="py-4 text-xs text-[#98a4a1]">Loading comments…</p>}
+        {!commentsLoading && <div className="mt-3 max-h-64 space-y-3 overflow-y-auto">
+          {postComments.map((comment) => <div key={comment.id} className="flex items-start gap-2.5">
+            <Avatar name={comment.author?.display_name ?? "Chatterbox member"} src={comment.author?.avatar_url} size="h-8 w-8" />
+            <div className="min-w-0 flex-1 rounded-xl bg-[#202729] px-3 py-2"><p className="text-[11px] font-semibold text-white">{comment.author?.display_name ?? "Chatterbox member"}</p><p className="mt-1 whitespace-pre-wrap break-words text-xs leading-5 text-[#d7dfdc]">{comment.body}</p></div>
+            {comment.user_id === currentUserId && <button type="button" onClick={() => void deleteComment(comment)} className="px-1 py-2 text-[10px] text-rose-300">Delete</button>}
+          </div>)}
+          {!postComments.length && <p className="py-3 text-xs text-[#98a4a1]">No comments yet. Start the conversation.</p>}
+        </div>}
+        <form onSubmit={(event) => void publishComment(event)} className="mt-3 flex items-end gap-2"><textarea value={commentDraft} onChange={(event) => setCommentDraft(event.target.value)} maxLength={2000} rows={2} placeholder="Write a comment…" className="min-h-11 flex-1 resize-y rounded-xl border border-[#374042] bg-[#101617] px-3 py-2 text-xs outline-none focus:border-[#9b91ff]" /><button type="submit" disabled={commentBusy || !commentDraft.trim()} className="rounded-xl bg-[#7164e8] px-4 py-2.5 text-xs font-bold text-white disabled:opacity-45">{commentBusy ? "Posting…" : "Post"}</button></form>
+      </section>}
     </article>;
   }
 
@@ -373,6 +512,7 @@ export function SocialHub({
     </header>
 
     {error && <p role="alert" className="mx-5 mt-4 rounded-xl border border-rose-900/50 bg-rose-950/30 px-4 py-3 text-sm text-rose-200 sm:mx-8">{error}</p>}
+    {shareMessage && <p role="status" className="mx-5 mt-3 rounded-xl border border-emerald-800/60 bg-emerald-950/30 px-4 py-3 text-sm text-emerald-200 sm:mx-8">{shareMessage}<button type="button" onClick={() => setShareMessage("")} className="ml-3 font-semibold">Dismiss</button></p>}
 
     {view === "profile" && <>
       <div className="border-b border-[#283133] px-5 py-6 sm:px-10 sm:py-9">
@@ -404,8 +544,11 @@ export function SocialHub({
       {loading && <p className="py-12 text-center text-sm text-[#9ca7a4]">Loading…</p>}
       {!loading && view !== "calls" && visiblePosts.length === 0 && <div className="mx-auto max-w-sm py-16 text-center"><div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-[#24213b] text-2xl text-[#b9afff]">{view === "profile" && profileTab === "saved" ? "▣" : "＋"}</div><h2 className="mt-4 text-lg font-bold text-white">{view === "profile" && profileTab === "saved" ? "Nothing saved yet" : view === "profile" ? "Start your profile" : "Nothing in your feed yet"}</h2><p className="mt-2 text-sm leading-6 text-[#9aa5a2]">{emptyMessage}</p>{view === "profile" && profileTab !== "saved" && <button type="button" onClick={() => setComposeOpen(true)} className="mt-5 rounded-xl bg-[#7164e8] px-4 py-2.5 text-xs font-bold text-white">Create a post</button>}</div>}
       {!loading && view === "feed" && visiblePosts.length > 0 && <div className="mx-auto grid max-w-2xl gap-5">{visiblePosts.map((post) => renderPost(post))}</div>}
-      {!loading && view === "profile" && visiblePosts.length > 0 && <div className="mx-auto grid max-w-4xl grid-cols-3 gap-1.5 sm:gap-3">{visiblePosts.map((post) => <button key={post.id} type="button" onClick={() => setSelectedPost(post)} aria-label={`Open ${post.post_type} by ${profile.display_name}`} className="group relative aspect-square overflow-hidden rounded-lg bg-black">
-        {post.media_url && post.media_mime_type.startsWith("video/") ? <video src={post.media_url} muted playsInline preload="metadata" className="h-full w-full object-cover" /> : post.media_url ? /* eslint-disable-next-line @next/next/no-img-element -- Post previews use private, signed Supabase URLs. */ <img src={post.media_url} alt={post.caption || "Post preview"} className="h-full w-full object-cover" /> : <span className="flex h-full items-center justify-center text-xs text-white">Unavailable</span>}
+      {!loading && view === "profile" && visiblePosts.length > 0 && <div className="mx-auto grid max-w-4xl grid-cols-3 gap-1.5 sm:gap-3">{visiblePosts.map((post) => <button key={post.id} type="button" onClick={() => void openPost(post)} aria-label={`Open ${post.post_type} by ${profile.display_name}`} className="group relative aspect-square overflow-hidden rounded-lg bg-black">
+        {post.post_type === "article" ? <span className="flex h-full flex-col justify-center bg-gradient-to-br from-[#302d4c] to-[#171d1f] p-3 text-left"><span className="text-[8px] font-bold uppercase tracking-widest text-[#aaa0ff]">Article</span><strong className="mt-2 line-clamp-4 text-[10px] leading-4 text-white sm:text-sm">{post.article_title}</strong></span> : post.media_url && post.media_mime_type?.startsWith("video/") ? <video src={post.media_url} muted playsInline preload="metadata" className="h-full w-full object-cover" /> : post.media_url ? (
+          /* eslint-disable-next-line @next/next/no-img-element -- Post previews use private, signed Supabase URLs. */
+          <img src={post.media_url} alt={post.caption || "Post preview"} className="h-full w-full object-cover" />
+        ) : <span className="flex h-full items-center justify-center text-xs text-white">Unavailable</span>}
         <span className="absolute inset-0 flex items-center justify-center gap-2 bg-black/55 text-sm font-semibold text-white opacity-0 transition group-hover:opacity-100">♥ {post.like_count ?? "—"}</span>
         {post.post_type === "reel" && <span className="absolute right-2 top-2 rounded-md bg-black/50 px-2 py-1 text-[9px] font-bold uppercase text-white">Reel</span>}
       </button>)}</div>}
@@ -421,10 +564,16 @@ export function SocialHub({
       <form onSubmit={(event) => void publish(event)} role="dialog" aria-modal="true" aria-labelledby="create-post-title" className="flex max-h-[92vh] w-full max-w-xl flex-col overflow-hidden rounded-3xl border border-[#3b4244] bg-[#171d1f] text-[#eef3f1] shadow-2xl">
         <header className="flex items-center justify-between border-b border-[#2d3537] px-5 py-4"><div><p className="text-[10px] font-bold uppercase tracking-[0.16em] text-[#aaa0ff]">Share a campus moment</p><h2 id="create-post-title" className="mt-1 text-xl font-bold">Create post or reel</h2></div><button type="button" onClick={() => setComposeOpen(false)} aria-label="Close" className="rounded-lg px-3 py-2 text-lg text-[#aab4b1] hover:bg-white/5">×</button></header>
         <div className="space-y-4 overflow-y-auto px-5 py-5">
-          <div className="flex gap-2">{(["post", "reel"] as const).map((kind) => <button key={kind} type="button" onClick={() => setPostKind(kind)} aria-pressed={postKind === kind} className={`rounded-xl px-4 py-2 text-xs font-bold capitalize ${postKind === kind ? "bg-[#5a4fc3] text-white" : "bg-[#252d2f] text-[#aeb7b5]"}`}>{kind}</button>)}</div>
-          <input ref={mediaInputRef} type="file" accept={postKind === "reel" ? "video/mp4,video/webm" : "image/jpeg,image/png,image/webp,image/avif,video/mp4,video/webm"} className="sr-only" onChange={(event) => setMediaFile(event.target.files?.[0] ?? null)} />
-          <div className="flex items-center gap-3 rounded-2xl border border-dashed border-[#42494b] p-4"><span className="text-2xl">{mediaFile?.type.startsWith("video/") ? "▶" : "▧"}</span><div className="min-w-0 flex-1"><p className="truncate text-sm font-semibold">{mediaFile?.name ?? (postKind === "reel" ? "Choose a video for your reel" : "Choose a photo or video")}</p><p className="mt-1 text-xs text-[#929d9a]">Up to 50 MB · JPG, PNG, WebP, AVIF, MP4 or WebM</p></div><button type="button" onClick={() => mediaInputRef.current?.click()} className="rounded-lg bg-[#302d4c] px-3 py-2 text-xs font-bold text-[#d2ccff]">Choose file</button></div>
-          <label className="block text-sm font-semibold">Caption<textarea value={caption} onChange={(event) => setCaption(event.target.value)} maxLength={2200} rows={3} placeholder="What's happening on campus?" className="mt-2 w-full resize-y rounded-xl border border-[#374042] bg-[#101617] px-4 py-3 text-sm font-normal outline-none focus:border-[#9b91ff]" /></label>
+          <div className="flex flex-wrap gap-2">{(["post", "reel", "article"] as const).map((kind) => <button key={kind} type="button" onClick={() => { setPostKind(kind); setMediaFile(null); if (mediaInputRef.current) mediaInputRef.current.value = ""; }} aria-pressed={postKind === kind} className={`rounded-xl px-4 py-2 text-xs font-bold capitalize ${postKind === kind ? "bg-[#5a4fc3] text-white" : "bg-[#252d2f] text-[#aeb7b5]"}`}>{kind}</button>)}</div>
+          {postKind !== "article" && <>
+            <input ref={mediaInputRef} type="file" accept={postKind === "reel" ? "video/mp4,video/webm" : "image/jpeg,image/png,image/webp,image/avif,video/mp4,video/webm"} className="sr-only" onChange={(event) => setMediaFile(event.target.files?.[0] ?? null)} />
+            <div className="flex items-center gap-3 rounded-2xl border border-dashed border-[#42494b] p-4"><span className="text-2xl">{mediaFile?.type.startsWith("video/") ? "▶" : "▧"}</span><div className="min-w-0 flex-1"><p className="truncate text-sm font-semibold">{mediaFile?.name ?? (postKind === "reel" ? "Choose a video for your reel" : "Choose a photo or video")}</p><p className="mt-1 text-xs text-[#929d9a]">Up to 50 MB · JPG, PNG, WebP, AVIF, MP4 or WebM</p></div><button type="button" onClick={() => mediaInputRef.current?.click()} className="rounded-lg bg-[#302d4c] px-3 py-2 text-xs font-bold text-[#d2ccff]">Choose file</button></div>
+          </>}
+          {postKind === "article" && <>
+            <label className="block text-sm font-semibold">Article title<input value={articleTitle} onChange={(event) => setArticleTitle(event.target.value)} maxLength={180} placeholder="Give your story a clear headline" className="mt-2 w-full rounded-xl border border-[#374042] bg-[#101617] px-4 py-3 text-sm font-normal outline-none focus:border-[#9b91ff]" /></label>
+            <label className="block text-sm font-semibold">Article body<textarea value={articleBody} onChange={(event) => setArticleBody(event.target.value)} maxLength={20_000} rows={8} placeholder="Write your article or campus update…" className="mt-2 w-full resize-y rounded-xl border border-[#374042] bg-[#101617] px-4 py-3 text-sm font-normal outline-none focus:border-[#9b91ff]" /></label>
+          </>}
+          <label className="block text-sm font-semibold">{postKind === "article" ? "Short summary (optional)" : "Caption"}<textarea value={caption} onChange={(event) => setCaption(event.target.value)} maxLength={2200} rows={3} placeholder={postKind === "article" ? "A short intro for the feed" : "What's happening on campus?"} className="mt-2 w-full resize-y rounded-xl border border-[#374042] bg-[#101617] px-4 py-3 text-sm font-normal outline-none focus:border-[#9b91ff]" /></label>
           <label className="block text-sm font-semibold">Who can see this?
             <select value={audience} onChange={(event) => { setAudience(event.target.value as "everyone" | "selected"); setRecipientIds([]); setComposeError(""); }} className="mt-2 w-full rounded-xl border border-[#374042] bg-[#101617] px-3 py-3 text-sm font-normal">
               <option value="everyone">Everyone on Chatterbox</option><option value="selected">Selected followers</option>
@@ -436,7 +585,7 @@ export function SocialHub({
           <label className="flex items-start gap-3 rounded-xl border border-[#343c3e] px-3 py-3 text-xs"><input type="checkbox" checked={hideLikes} onChange={(event) => setHideLikes(event.target.checked)} className="mt-0.5 accent-[#9185ff]" /><span><strong className="block">Hide like count</strong><span className="mt-1 block text-[#96a19e]">You can change this setting after you publish.</span></span></label>
           {composeError && <p role="alert" className="rounded-xl bg-rose-950/50 px-3 py-2 text-xs text-rose-200">{composeError}</p>}
         </div>
-        <footer className="flex justify-end gap-2 border-t border-[#2d3537] px-5 py-4"><button type="button" onClick={() => setComposeOpen(false)} className="rounded-xl px-4 py-2.5 text-xs font-semibold text-[#b4bfbc]">Cancel</button><button type="submit" disabled={composeBusy || !mediaFile || (audience === "selected" && recipientIds.length === 0)} className="rounded-xl bg-[#7164e8] px-5 py-2.5 text-xs font-bold text-white disabled:opacity-45">{composeBusy ? "Publishing…" : "Publish"}</button></footer>
+        <footer className="flex justify-end gap-2 border-t border-[#2d3537] px-5 py-4"><button type="button" onClick={() => setComposeOpen(false)} className="rounded-xl px-4 py-2.5 text-xs font-semibold text-[#b4bfbc]">Cancel</button><button type="submit" disabled={composeBusy || (postKind === "article" ? !articleTitle.trim() || !articleBody.trim() : !mediaFile) || (audience === "selected" && recipientIds.length === 0)} className="rounded-xl bg-[#7164e8] px-5 py-2.5 text-xs font-bold text-white disabled:opacity-45">{composeBusy ? "Publishing…" : "Publish"}</button></footer>
       </form>
     </div>}
 

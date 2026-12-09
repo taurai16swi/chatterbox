@@ -27,6 +27,6 @@ export async function DELETE(_request: Request, { params }: RouteContext) {
   if (!post) return NextResponse.json({ error: "POST_NOT_FOUND", message: "That post is unavailable." }, { status: 404 });
   const { error } = await auth.context.supabase.from("posts").delete().eq("id", postId).eq("user_id", auth.context.user.id);
   if (error) return databaseErrorResponse("We could not delete that post.");
-  await auth.context.supabase.storage.from("user-posts").remove([post.media_path]);
+  if (post.media_path) await auth.context.supabase.storage.from("user-posts").remove([post.media_path]);
   return NextResponse.json({ deleted: true });
 }

@@ -9,7 +9,7 @@ export async function GET(_request: Request, { params }: { params: Promise<{ pos
   const { data: post, error } = await auth.context.supabase.from("posts").select("media_path,media_mime_type,post_type")
     .eq("id", postId).maybeSingle();
   if (error) return databaseErrorResponse("We could not load that post.");
-  if (!post) return NextResponse.json({ error: "POST_NOT_FOUND", message: "That post is unavailable." }, { status: 404 });
+  if (!post || !post.media_path || !post.media_mime_type) return NextResponse.json({ error: "POST_NOT_FOUND", message: "That post does not have downloadable media." }, { status: 404 });
   const extension = post.media_mime_type.split("/")[1] ?? "bin";
   const { data, error: signingError } = await auth.context.supabase.storage.from("user-posts")
     .createSignedUrl(post.media_path, 5 * 60, { download: `chatterbox-${post.post_type}-${postId}.${extension}` });

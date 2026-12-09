@@ -232,8 +232,8 @@ export type Database = {
         Partial<ProfileRow>
       >;
       posts: Table<PostRow,
-        Omit<PostRow, "created_at" | "media_path" | "media_mime_type" | "media_size" | "article_title" | "article_body">
-          & Partial<Pick<PostRow, "media_path" | "media_mime_type" | "media_size" | "article_title" | "article_body">>
+        Omit<PostRow, "created_at" | "user_id" | "media_path" | "media_mime_type" | "media_size" | "article_title" | "article_body">
+          & Partial<Pick<PostRow, "user_id" | "media_path" | "media_mime_type" | "media_size" | "article_title" | "article_body">>
           & { created_at?: string },
         Partial<Pick<PostRow, "caption" | "hide_like_count" | "media_path" | "media_mime_type" | "media_size" | "article_title" | "article_body">>>;
       post_comments: Table<PostCommentRow, Omit<PostCommentRow, "id" | "created_at"> & { id?: string; created_at?: string }, never>;

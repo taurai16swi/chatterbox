@@ -153,6 +153,7 @@ export type PostRow = {
   media_size: number | null;
   article_title: string | null;
   article_body: string | null;
+  article_links: string[];
   audience: "everyone" | "selected";
   hide_like_count: boolean;
   created_at: string;
@@ -232,10 +233,10 @@ export type Database = {
         Partial<ProfileRow>
       >;
       posts: Table<PostRow,
-        Omit<PostRow, "created_at" | "user_id" | "media_path" | "media_mime_type" | "media_size" | "article_title" | "article_body">
-          & Partial<Pick<PostRow, "user_id" | "media_path" | "media_mime_type" | "media_size" | "article_title" | "article_body">>
+        Omit<PostRow, "created_at" | "user_id" | "media_path" | "media_mime_type" | "media_size" | "article_title" | "article_body" | "article_links">
+          & Partial<Pick<PostRow, "user_id" | "media_path" | "media_mime_type" | "media_size" | "article_title" | "article_body" | "article_links">>
           & { created_at?: string },
-        Partial<Pick<PostRow, "caption" | "hide_like_count" | "media_path" | "media_mime_type" | "media_size" | "article_title" | "article_body">>>;
+        Partial<Pick<PostRow, "caption" | "hide_like_count" | "media_path" | "media_mime_type" | "media_size" | "article_title" | "article_body" | "article_links">>>;
       post_comments: Table<PostCommentRow, Omit<PostCommentRow, "id" | "created_at"> & { id?: string; created_at?: string }, never>;
       post_audience: Table<{ post_id: string; user_id: string; created_at: string }, { post_id: string; user_id: string }, Record<string, never>>;
       post_likes: Table<{ post_id: string; user_id: string; created_at: string }, { post_id: string; user_id: string }, Record<string, never>>;

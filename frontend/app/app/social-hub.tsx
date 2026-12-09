@@ -92,6 +92,7 @@ export function SocialHub({
   const [caption, setCaption] = useState("");
   const [articleTitle, setArticleTitle] = useState("");
   const [articleBody, setArticleBody] = useState("");
+  const [articleLinksDraft, setArticleLinksDraft] = useState("");
   const [mediaFile, setMediaFile] = useState<File | null>(null);
   const [postComments, setPostComments] = useState<PostComment[]>([]);
   const [commentsLoading, setCommentsLoading] = useState(false);
@@ -257,13 +258,24 @@ export function SocialHub({
 
   async function publish(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (!mediaFile) { setComposeError(postKind === "article" ? "Add a cover image for your article." : "Choose a photo or video first."); return; }
+    if (mediaFile.size < 1 || mediaFile.size > 50 * 1024 * 1024) { setComposeError("Photos and videos must be 50 MB or smaller."); return; }
+    if (postKind === "article" && !mediaFile.type.startsWith("image/")) { setComposeError("Articles need a cover image, not a video."); return; }
     if (postKind === "article") {
       if (!articleTitle.trim() || articleTitle.trim().length > 180) { setComposeError("Add an article title of up to 180 characters."); return; }
       if (!articleBody.trim() || articleBody.trim().length > 20_000) { setComposeError("Write an article of up to 20,000 characters."); return; }
+      const articleLinks = articleLinksDraft.split(/\r?\n/).map((link) => link.trim()).filter(Boolean);
+      if (articleLinks.length > 5) { setComposeError("Add up to five article links, one per line."); return; }
+      if (articleLinks.some((link) => {
+        try {
+          const url = new URL(link);
+          return link.length > 2048 || (url.protocol !== "https:" && url.protocol !== "http:") || Boolean(url.username || url.password);
+        } catch {
+          return true;
+        }
+      })) { setComposeError("Use full http or https links without sign-in details."); return; }
     } else {
-      if (!mediaFile) { setComposeError("Choose a photo or video first."); return; }
       if (postKind === "reel" && !mediaFile.type.startsWith("video/")) { setComposeError("A reel needs a video file."); return; }
-      if (mediaFile.size > 50 * 1024 * 1024) { setComposeError("Photos and videos must be 50 MB or smaller."); return; }
     }
     if (audience === "selected" && recipientIds.length === 0) { setComposeError("Choose at least one follower."); return; }
     setComposeBusy(true);
@@ -273,20 +285,20 @@ export function SocialHub({
     const supabase = createSupabaseBrowserClient();
     let uploaded = false;
     try {
-      if (mediaFile && postKind !== "article") {
-        const { error: uploadError } = await supabase.storage.from("user-posts").upload(path, mediaFile, {
-          cacheControl: "3600", contentType: mediaFile.type, upsert: false,
-        });
-        if (uploadError) throw new Error("We could not upload that file.");
-        uploaded = true;
-      }
+      const { error: uploadError } = await supabase.storage.from("user-posts").upload(path, mediaFile, {
+        cacheControl: "3600", contentType: mediaFile.type, upsert: false,
+      });
+      if (uploadError) throw new Error(uploadError.message || "We could not upload that file.");
+      uploaded = true;
       await hubApi("/api/v1/posts", {
         method: "POST",
         body: JSON.stringify({
           id, postType: postKind, caption: caption.trim(),
-          ...(postKind === "article" ? { articleTitle: articleTitle.trim(), articleBody: articleBody.trim() } : {
-            mediaPath: path, mediaMimeType: mediaFile?.type, mediaSize: mediaFile?.size,
-          }),
+          mediaPath: path, mediaMimeType: mediaFile.type, mediaSize: mediaFile.size,
+          ...(postKind === "article" ? {
+            articleTitle: articleTitle.trim(), articleBody: articleBody.trim(),
+            articleLinks: articleLinksDraft.split(/\r?\n/).map((link) => link.trim()).filter(Boolean),
+          } : {}),
           audience, hideLikeCount: hideLikes,
           recipientIds: audience === "selected" ? recipientIds : [],
         }),
@@ -296,6 +308,7 @@ export function SocialHub({
       setCaption("");
       setArticleTitle("");
       setArticleBody("");
+      setArticleLinksDraft("");
       setMediaFile(null);
       setRecipientIds([]);
       setAudience("everyone");
@@ -451,10 +464,17 @@ export function SocialHub({
         <div className="min-w-0 flex-1"><p className="truncate text-sm font-semibold text-[#edf3f1]">{authorName}</p><p className="text-xs text-[#98a4a1]">{post.author?.chatter_tag ? `@${post.author.chatter_tag} · ` : ""}{isArticle ? "Article" : post.post_type === "reel" ? "Reel" : "Post"} · {new Date(post.created_at).toLocaleDateString()}</p></div>
         {own && <button type="button" disabled={activityBusyId === post.id} onClick={() => void toggleLikeVisibility(post)} className="rounded-lg px-2 py-1 text-[11px] text-[#c6cbd0] hover:bg-white/5">{post.hide_like_count ? "Show likes" : "Hide likes"}</button>}
       </header>
-      {isArticle ? <div className="border-y border-[#2B3436] bg-gradient-to-br from-[#23203d] to-[#151b1d] px-6 py-8 sm:px-9">
-        <p className="text-[10px] font-bold uppercase tracking-[.18em] text-[#aaa0ff]">Campus article</p>
-        <h2 className="mt-3 text-2xl font-bold leading-tight text-white">{post.article_title}</h2>
-        <p className={`mt-4 whitespace-pre-wrap break-words text-sm leading-7 text-[#d3dbd8] ${expanded ? "" : "max-h-56 overflow-hidden"}`}>{post.article_body}</p>
+      {isArticle ? <div className="border-y border-[#2B3436] bg-gradient-to-br from-[#23203d] to-[#151b1d]">
+        {post.media_url ? (
+          /* eslint-disable-next-line @next/next/no-img-element -- Article covers use private, signed Supabase URLs. */
+          <img src={post.media_url} alt={post.article_title || "Article cover"} className="max-h-[420px] w-full object-cover" />
+        ) : <div className="grid h-36 place-items-center bg-[#201d35] text-xs font-semibold uppercase tracking-[.18em] text-[#aaa0ff]">Campus article</div>}
+        <div className="px-6 py-7 sm:px-9">
+          <p className="text-[10px] font-bold uppercase tracking-[.18em] text-[#aaa0ff]">Campus article</p>
+          <h2 className="mt-3 text-2xl font-bold leading-tight text-white">{post.article_title}</h2>
+          <p className={`mt-4 whitespace-pre-wrap break-words text-sm leading-7 text-[#d3dbd8] ${expanded ? "" : "max-h-56 overflow-hidden"}`}>{post.article_body}</p>
+          {post.article_links.length > 0 && <div className="mt-5 flex flex-wrap gap-2">{post.article_links.map((link, index) => <a key={`${link}-${index}`} href={link} target="_blank" rel="noopener noreferrer" className="rounded-full border border-[#5a527a] px-3 py-1.5 text-xs font-semibold text-[#d1caff] hover:bg-white/5">Read related link ↗</a>)}</div>}
+        </div>
       </div> : <div className={`${expanded ? "max-h-[72vh]" : "max-h-[640px]"} flex min-h-44 items-center justify-center overflow-hidden bg-black`}>
         {post.media_url && isVideo
           ? <video src={post.media_url} controls playsInline preload="metadata" className="max-h-[72vh] max-w-full object-contain" />
@@ -545,7 +565,13 @@ export function SocialHub({
       {!loading && view !== "calls" && visiblePosts.length === 0 && <div className="mx-auto max-w-sm py-16 text-center"><div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-[#24213b] text-2xl text-[#b9afff]">{view === "profile" && profileTab === "saved" ? "▣" : "＋"}</div><h2 className="mt-4 text-lg font-bold text-white">{view === "profile" && profileTab === "saved" ? "Nothing saved yet" : view === "profile" ? "Start your profile" : "Nothing in your feed yet"}</h2><p className="mt-2 text-sm leading-6 text-[#9aa5a2]">{emptyMessage}</p>{view === "profile" && profileTab !== "saved" && <button type="button" onClick={() => setComposeOpen(true)} className="mt-5 rounded-xl bg-[#7164e8] px-4 py-2.5 text-xs font-bold text-white">Create a post</button>}</div>}
       {!loading && view === "feed" && visiblePosts.length > 0 && <div className="mx-auto grid max-w-2xl gap-5">{visiblePosts.map((post) => renderPost(post))}</div>}
       {!loading && view === "profile" && visiblePosts.length > 0 && <div className="mx-auto grid max-w-4xl grid-cols-3 gap-1.5 sm:gap-3">{visiblePosts.map((post) => <button key={post.id} type="button" onClick={() => void openPost(post)} aria-label={`Open ${post.post_type} by ${profile.display_name}`} className="group relative aspect-square overflow-hidden rounded-lg bg-black">
-        {post.post_type === "article" ? <span className="flex h-full flex-col justify-center bg-gradient-to-br from-[#302d4c] to-[#171d1f] p-3 text-left"><span className="text-[8px] font-bold uppercase tracking-widest text-[#aaa0ff]">Article</span><strong className="mt-2 line-clamp-4 text-[10px] leading-4 text-white sm:text-sm">{post.article_title}</strong></span> : post.media_url && post.media_mime_type?.startsWith("video/") ? <video src={post.media_url} muted playsInline preload="metadata" className="h-full w-full object-cover" /> : post.media_url ? (
+        {post.post_type === "article" ? <span className="relative flex h-full flex-col justify-end overflow-hidden bg-gradient-to-br from-[#302d4c] to-[#171d1f] text-left">
+          {post.media_url && <>
+            {/* eslint-disable-next-line @next/next/no-img-element -- Article covers use private, signed Supabase URLs. */}
+            <img src={post.media_url} alt="" className="absolute inset-0 h-full w-full object-cover opacity-55" />
+          </>}
+          <span className="relative bg-gradient-to-t from-black/90 via-black/55 to-transparent p-3 pt-10"><span className="text-[8px] font-bold uppercase tracking-widest text-[#c8bfff]">Article</span><strong className="mt-2 line-clamp-4 block text-[10px] leading-4 text-white sm:text-sm">{post.article_title}</strong></span>
+        </span> : post.media_url && post.media_mime_type?.startsWith("video/") ? <video src={post.media_url} muted playsInline preload="metadata" className="h-full w-full object-cover" /> : post.media_url ? (
           /* eslint-disable-next-line @next/next/no-img-element -- Post previews use private, signed Supabase URLs. */
           <img src={post.media_url} alt={post.caption || "Post preview"} className="h-full w-full object-cover" />
         ) : <span className="flex h-full items-center justify-center text-xs text-white">Unavailable</span>}
@@ -565,12 +591,11 @@ export function SocialHub({
         <header className="flex items-center justify-between border-b border-[#2d3537] px-5 py-4"><div><p className="text-[10px] font-bold uppercase tracking-[0.16em] text-[#aaa0ff]">Share a campus moment</p><h2 id="create-post-title" className="mt-1 text-xl font-bold">Create post or reel</h2></div><button type="button" onClick={() => setComposeOpen(false)} aria-label="Close" className="rounded-lg px-3 py-2 text-lg text-[#aab4b1] hover:bg-white/5">×</button></header>
         <div className="space-y-4 overflow-y-auto px-5 py-5">
           <div className="flex flex-wrap gap-2">{(["post", "reel", "article"] as const).map((kind) => <button key={kind} type="button" onClick={() => { setPostKind(kind); setMediaFile(null); if (mediaInputRef.current) mediaInputRef.current.value = ""; }} aria-pressed={postKind === kind} className={`rounded-xl px-4 py-2 text-xs font-bold capitalize ${postKind === kind ? "bg-[#5a4fc3] text-white" : "bg-[#252d2f] text-[#aeb7b5]"}`}>{kind}</button>)}</div>
-          {postKind !== "article" && <>
-            <input ref={mediaInputRef} type="file" accept={postKind === "reel" ? "video/mp4,video/webm" : "image/jpeg,image/png,image/webp,image/avif,video/mp4,video/webm"} className="sr-only" onChange={(event) => setMediaFile(event.target.files?.[0] ?? null)} />
-            <div className="flex items-center gap-3 rounded-2xl border border-dashed border-[#42494b] p-4"><span className="text-2xl">{mediaFile?.type.startsWith("video/") ? "▶" : "▧"}</span><div className="min-w-0 flex-1"><p className="truncate text-sm font-semibold">{mediaFile?.name ?? (postKind === "reel" ? "Choose a video for your reel" : "Choose a photo or video")}</p><p className="mt-1 text-xs text-[#929d9a]">Up to 50 MB · JPG, PNG, WebP, AVIF, MP4 or WebM</p></div><button type="button" onClick={() => mediaInputRef.current?.click()} className="rounded-lg bg-[#302d4c] px-3 py-2 text-xs font-bold text-[#d2ccff]">Choose file</button></div>
-          </>}
+          <input ref={mediaInputRef} type="file" accept={postKind === "reel" ? "video/mp4,video/webm" : postKind === "article" ? "image/jpeg,image/png,image/webp,image/avif" : "image/jpeg,image/png,image/webp,image/avif,video/mp4,video/webm"} className="sr-only" onChange={(event) => setMediaFile(event.target.files?.[0] ?? null)} />
+          <div className="flex items-center gap-3 rounded-2xl border border-dashed border-[#42494b] p-4"><span className="text-2xl">{mediaFile?.type.startsWith("video/") ? "▶" : "▧"}</span><div className="min-w-0 flex-1"><p className="truncate text-sm font-semibold">{mediaFile?.name ?? (postKind === "reel" ? "Choose a video for your reel" : postKind === "article" ? "Choose an article cover image" : "Choose a photo or video")}</p><p className="mt-1 text-xs text-[#929d9a]">{postKind === "reel" ? "MP4 or WebM · up to 50 MB" : postKind === "article" ? "JPG, PNG, WebP or AVIF · up to 50 MB" : "JPG, PNG, WebP, AVIF, MP4 or WebM · up to 50 MB"}</p></div><button type="button" onClick={() => mediaInputRef.current?.click()} className="rounded-lg bg-[#302d4c] px-3 py-2 text-xs font-bold text-[#d2ccff]">Choose file</button></div>
           {postKind === "article" && <>
-            <label className="block text-sm font-semibold">Article title<input value={articleTitle} onChange={(event) => setArticleTitle(event.target.value)} maxLength={180} placeholder="Give your story a clear headline" className="mt-2 w-full rounded-xl border border-[#374042] bg-[#101617] px-4 py-3 text-sm font-normal outline-none focus:border-[#9b91ff]" /></label>
+            <label className="block text-sm font-semibold">Headline<input value={articleTitle} onChange={(event) => setArticleTitle(event.target.value)} maxLength={180} placeholder="Write a clear article headline" className="mt-2 w-full rounded-xl border border-[#374042] bg-[#101617] px-4 py-3 text-sm font-normal outline-none focus:border-[#9b91ff]" /></label>
+            <label className="block text-sm font-semibold">Related links <span className="font-normal text-[#899491]">(optional, up to 5)</span><textarea value={articleLinksDraft} onChange={(event) => setArticleLinksDraft(event.target.value)} rows={3} placeholder="https://example.com/source\nOne link per line" className="mt-2 w-full resize-y rounded-xl border border-[#374042] bg-[#101617] px-4 py-3 text-sm font-normal outline-none focus:border-[#9b91ff]" /><span className="mt-1 block text-xs font-normal text-[#899491]">Use full http or https links, one per line.</span></label>
             <label className="block text-sm font-semibold">Article body<textarea value={articleBody} onChange={(event) => setArticleBody(event.target.value)} maxLength={20_000} rows={8} placeholder="Write your article or campus update…" className="mt-2 w-full resize-y rounded-xl border border-[#374042] bg-[#101617] px-4 py-3 text-sm font-normal outline-none focus:border-[#9b91ff]" /></label>
           </>}
           <label className="block text-sm font-semibold">{postKind === "article" ? "Short summary (optional)" : "Caption"}<textarea value={caption} onChange={(event) => setCaption(event.target.value)} maxLength={2200} rows={3} placeholder={postKind === "article" ? "A short intro for the feed" : "What's happening on campus?"} className="mt-2 w-full resize-y rounded-xl border border-[#374042] bg-[#101617] px-4 py-3 text-sm font-normal outline-none focus:border-[#9b91ff]" /></label>
@@ -585,7 +610,7 @@ export function SocialHub({
           <label className="flex items-start gap-3 rounded-xl border border-[#343c3e] px-3 py-3 text-xs"><input type="checkbox" checked={hideLikes} onChange={(event) => setHideLikes(event.target.checked)} className="mt-0.5 accent-[#9185ff]" /><span><strong className="block">Hide like count</strong><span className="mt-1 block text-[#96a19e]">You can change this setting after you publish.</span></span></label>
           {composeError && <p role="alert" className="rounded-xl bg-rose-950/50 px-3 py-2 text-xs text-rose-200">{composeError}</p>}
         </div>
-        <footer className="flex justify-end gap-2 border-t border-[#2d3537] px-5 py-4"><button type="button" onClick={() => setComposeOpen(false)} className="rounded-xl px-4 py-2.5 text-xs font-semibold text-[#b4bfbc]">Cancel</button><button type="submit" disabled={composeBusy || (postKind === "article" ? !articleTitle.trim() || !articleBody.trim() : !mediaFile) || (audience === "selected" && recipientIds.length === 0)} className="rounded-xl bg-[#7164e8] px-5 py-2.5 text-xs font-bold text-white disabled:opacity-45">{composeBusy ? "Publishing…" : "Publish"}</button></footer>
+        <footer className="flex justify-end gap-2 border-t border-[#2d3537] px-5 py-4"><button type="button" onClick={() => setComposeOpen(false)} className="rounded-xl px-4 py-2.5 text-xs font-semibold text-[#b4bfbc]">Cancel</button><button type="submit" disabled={composeBusy || !mediaFile || (postKind === "article" && (!articleTitle.trim() || !articleBody.trim())) || (audience === "selected" && recipientIds.length === 0)} className="rounded-xl bg-[#7164e8] px-5 py-2.5 text-xs font-bold text-white disabled:opacity-45">{composeBusy ? "Publishing…" : "Publish"}</button></footer>
       </form>
     </div>}
 

@@ -30,15 +30,15 @@ const poppins = localFont({
 });
 
 export const metadata: Metadata = {
-  metadataBase: new URL("https://chatterbox.app"),
-  title: "Chatterbox | Conversations that stay close",
+  metadataBase: new URL("https://chatterbox-buildcore-tech.vercel.app"),
+  title: "Chatterbox | Your campus life, all in one place",
   description:
-    "A simple, thoughtful place to message, connect, and keep meaningful conversations flowing.",
+    "Find your people, keep chats moving, share campus moments, and call your friends with Chatterbox.",
   openGraph: {
-    title: "Chatterbox",
-    description:
-      "Simple messaging built for real conversations and lasting connections.",
+    title: "Chatterbox | Your campus life, all in one place",
+    description: "Chats, campus moments, and calls — all in one place.",
     type: "website",
+    url: "https://chatterbox-buildcore-tech.vercel.app",
   },
 };
 

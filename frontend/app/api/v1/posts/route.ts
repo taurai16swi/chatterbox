@@ -140,15 +140,15 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "POST_MEDIA_NOT_FOUND", message: "The upload did not finish correctly. Please choose the file again and retry." }, { status: 400 });
   }
 
-  const { data: post, error } = await supabase.from("posts").insert({
+  const { error } = await supabase.from("posts").insert({
     id, user_id: auth.context.user.id, post_type: postType, caption,
     media_path: mediaPath, media_mime_type: mediaMimeType, media_size: mediaSize,
     article_title: isArticle ? articleTitle : null,
     article_body: isArticle ? articleBody : null,
     article_links: isArticle ? articleLinks : [],
     audience, hide_like_count: hideLikeCount,
-  }, { defaultToNull: false }).select("id").single();
-  if (error || !post) {
+  }, { defaultToNull: false });
+  if (error) {
     console.error("[posts] insert failed", { code: error?.code, message: error?.message });
     return databaseErrorResponse("We could not publish this post. Please try again in a moment.");
   }

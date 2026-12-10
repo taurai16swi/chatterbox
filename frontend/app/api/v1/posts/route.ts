@@ -124,7 +124,7 @@ export async function POST(request: Request) {
   }
 
   const { data: post, error } = await auth.context.supabase.from("posts").insert({
-    id, post_type: postType, caption,
+    id, user_id: auth.context.user.id, post_type: postType, caption,
     media_path: mediaPath, media_mime_type: mediaMimeType, media_size: mediaSize,
     article_title: isArticle ? articleTitle : null,
     article_body: isArticle ? articleBody : null,

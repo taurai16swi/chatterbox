@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { addProfilePhotoUrls } from "@/lib/supabase/profile-photos";
 import { databaseErrorResponse, getAuthenticatedContext, isUuid, readJsonBody } from "@/lib/supabase/request";
+import { createSupabaseUserClient } from "@/lib/supabase/server";
 
 const mediaPathPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\/[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\/media$/i;
 const mediaTypes = new Set(["image/jpeg", "image/png", "image/webp", "image/avif", "video/mp4", "video/webm"]);
@@ -72,6 +73,7 @@ export async function GET(request: Request) {
 export async function POST(request: Request) {
   const auth = await getAuthenticatedContext();
   if (!auth.context) return auth.response;
+  const supabase = createSupabaseUserClient(auth.context.accessToken);
   const body = await readJsonBody(request);
   const id = typeof body?.id === "string" ? body.id : "";
   const postType = body?.postType;
@@ -116,14 +118,14 @@ export async function POST(request: Request) {
     || (audience === "everyone" && recipientIds.length > 0)) {
     return NextResponse.json({ error: "INVALID_INPUT", message: "Add valid post content and choose an audience." }, { status: 400 });
   }
-  const { data: objects, error: storageError } = await auth.context.supabase.storage.from("user-posts")
+  const { data: objects, error: storageError } = await supabase.storage.from("user-posts")
     .list(`${auth.context.user.id}/${id}`, { limit: 5, search: "media" });
   const uploaded = objects?.find((object) => object.name === "media");
   if (storageError || !uploaded || uploaded.metadata?.size !== mediaSize || uploaded.metadata?.mimetype !== mediaMimeType) {
     return NextResponse.json({ error: "POST_MEDIA_NOT_FOUND", message: "The upload did not finish correctly. Please choose the file again and retry." }, { status: 400 });
   }
 
-  const { data: post, error } = await auth.context.supabase.from("posts").insert({
+  const { data: post, error } = await supabase.from("posts").insert({
     id, post_type: postType, caption,
     media_path: mediaPath, media_mime_type: mediaMimeType, media_size: mediaSize,
     article_title: isArticle ? articleTitle : null,
@@ -136,10 +138,10 @@ export async function POST(request: Request) {
     return databaseErrorResponse("We could not publish this post. Please try again in a moment.");
   }
   if (recipientIds.length) {
-    const { error: audienceError } = await auth.context.supabase.from("post_audience")
+    const { error: audienceError } = await supabase.from("post_audience")
       .insert(recipientIds.map((user_id) => ({ post_id: id, user_id })));
     if (audienceError) {
-      await auth.context.supabase.from("posts").delete().eq("id", id);
+      await supabase.from("posts").delete().eq("id", id);
       return NextResponse.json({ error: "INVALID_AUDIENCE", message: "Choose people who currently follow you." }, { status: 400 });
     }
   }

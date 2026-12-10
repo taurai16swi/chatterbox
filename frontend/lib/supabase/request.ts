@@ -6,6 +6,7 @@ import { createSupabaseServerClient } from "./server";
 export type AuthenticatedContext = {
   supabase: SupabaseClient<Database>;
   user: User;
+  accessToken: string;
 };
 
 export async function getAuthenticatedContext(): Promise<
@@ -24,8 +25,9 @@ export async function getAuthenticatedContext(): Promise<
     };
   }
 
-  const { data, error } = await supabase.auth.getUser();
-  if (error || !data.user) {
+  const { data: sessionData, error: sessionError } = await supabase.auth.getSession();
+  const accessToken = sessionData.session?.access_token;
+  if (sessionError || !accessToken) {
     return {
       response: NextResponse.json(
         { error: "UNAUTHENTICATED", message: "Please sign in to continue." },
@@ -34,7 +36,17 @@ export async function getAuthenticatedContext(): Promise<
     };
   }
 
-  return { context: { supabase, user: data.user } };
+  const { data, error } = await supabase.auth.getUser(accessToken);
+  if (error || !data.user || data.user.id !== sessionData.session?.user.id) {
+    return {
+      response: NextResponse.json(
+        { error: "UNAUTHENTICATED", message: "Please sign in to continue." },
+        { status: 401 },
+      ),
+    };
+  }
+
+  return { context: { supabase, user: data.user, accessToken } };
 }
 
 export async function readJsonBody(

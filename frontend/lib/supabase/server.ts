@@ -1,4 +1,5 @@
 import { createServerClient } from "@supabase/ssr";
+import { createClient } from "@supabase/supabase-js";
 import { cookies } from "next/headers";
 import type { Database } from "./database.types";
 
@@ -27,5 +28,19 @@ export async function createSupabaseServerClient() {
         }
       },
     },
+  });
+}
+
+export function createSupabaseUserClient(accessToken: string) {
+  const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
+  const publishableKey =
+    process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY ??
+    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+  if (!url || !publishableKey) {
+    throw new Error("Local Supabase server configuration is missing.");
+  }
+
+  return createClient<Database>(url, publishableKey, {
+    accessToken: async () => accessToken,
   });
 }

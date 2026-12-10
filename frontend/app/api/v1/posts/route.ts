@@ -73,7 +73,22 @@ export async function GET(request: Request) {
 export async function POST(request: Request) {
   const auth = await getAuthenticatedContext();
   if (!auth.context) return auth.response;
-  const supabase = createSupabaseUserClient(auth.context.accessToken);
+  const { data: sessionData, error: sessionError } = await auth.context.supabase.auth.getSession();
+  const accessToken = sessionData.session?.access_token;
+  if (sessionError || !accessToken || sessionData.session?.user.id !== auth.context.user.id) {
+    return NextResponse.json(
+      { error: "UNAUTHENTICATED", message: "Please sign in to continue." },
+      { status: 401 },
+    );
+  }
+  const { data: tokenUser, error: tokenError } = await auth.context.supabase.auth.getUser(accessToken);
+  if (tokenError || tokenUser.user?.id !== auth.context.user.id) {
+    return NextResponse.json(
+      { error: "UNAUTHENTICATED", message: "Please sign in to continue." },
+      { status: 401 },
+    );
+  }
+  const supabase = createSupabaseUserClient(accessToken);
   const body = await readJsonBody(request);
   const id = typeof body?.id === "string" ? body.id : "";
   const postType = body?.postType;
@@ -126,7 +141,7 @@ export async function POST(request: Request) {
   }
 
   const { data: post, error } = await supabase.from("posts").insert({
-    id, post_type: postType, caption,
+    id, user_id: auth.context.user.id, post_type: postType, caption,
     media_path: mediaPath, media_mime_type: mediaMimeType, media_size: mediaSize,
     article_title: isArticle ? articleTitle : null,
     article_body: isArticle ? articleBody : null,

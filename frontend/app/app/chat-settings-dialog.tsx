@@ -101,7 +101,7 @@ export function ChatSettingsDialog({
   onSaveBehavior: (expirySeconds: number | null, incognitoMode: boolean) => Promise<void>;
   onSetMuted: (muted: boolean) => Promise<void>;
   onClearChat: () => Promise<void>;
-  onDeleteChat: () => Promise<void>;
+  onDeleteChat: (archived: boolean) => Promise<void>;
 }) {
   const [draftAppearance, setDraftAppearance] = useState(appearance);
   const [title, setTitle] = useState(conversation.title ?? "");
@@ -231,7 +231,7 @@ export function ChatSettingsDialog({
             })}>Save privacy settings</button>
             <div className="chat-settings-action-row">
               <button type="button" className="chat-secondary-button" disabled={busy} onClick={() => { if (window.confirm("Clear messages from your view? Other participants will keep their copy.")) void run(onClearChat); }}>Clear chat</button>
-              <button type="button" className="chat-danger-button" disabled={busy} onClick={() => { if (window.confirm("Delete this chat from your list? Other participants will keep their copy.")) void run(onDeleteChat); }}>Delete chat</button>
+              <button type="button" className="chat-secondary-button" disabled={busy} onClick={() => { const nextArchived = !controls.archived; if (window.confirm(nextArchived ? "Archive this chat? You can find it in Archived and unarchive it later." : "Move this chat back to your recent conversations?")) void run(() => onDeleteChat(nextArchived)); }}>{controls.archived ? "Unarchive chat" : "Archive chat"}</button>
             </div>
           </section>
 

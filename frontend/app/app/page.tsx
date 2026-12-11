@@ -7,9 +7,12 @@ import type { User } from "@supabase/supabase-js";
 import { EmojiPicker, type EmojiSelection } from "./emoji-picker";
 import { ChatSettingsDialog } from "./chat-settings-dialog";
 import { ProfileDetailsDialog } from "./profile-details-dialog";
-import { ChatIcon } from "./chat-icon";
+import { ChatIcon, type ChatIconName } from "./chat-icon";
 import { CallManager } from "./call-manager";
 import { SocialHub } from "./social-hub";
+import { ChannelsHub } from "./channels-hub";
+import { KyleHub } from "./kyle-hub";
+import { BrandLogo } from "../brand-logo";
 import { createSupabaseBrowserClient } from "@/lib/supabase/browser";
 import type {
   ConversationSummary,
@@ -117,6 +120,18 @@ const storyVisibilityOptions: Array<{ value: StoryVisibility; label: string; des
 ];
 
 type Notification = UserNotificationRow;
+type MainPanel = "chats" | "people" | "notifications" | "requests" | "statuses" | "feed" | "channels" | "kyle" | "profile" | "calls";
+type NotificationFilter = "all" | "messages" | "requests" | "statuses";
+const primaryNavItems: Array<{ id: Exclude<MainPanel, "requests">; label: string; icon: ChatIconName; color: string }> = [
+  { id: "chats", label: "Chats", icon: "chats", color: "text-[#c3adff]" },
+  { id: "people", label: "People", icon: "people", color: "text-[#f1c46e]" },
+  { id: "notifications", label: "Notifications", icon: "bell", color: "text-[#f08c8b]" },
+  { id: "statuses", label: "Statuses", icon: "status", color: "text-[#8ee1b8]" },
+  { id: "calls", label: "Calls", icon: "phone", color: "text-[#8ee1b8]" },
+  { id: "feed", label: "Feed", icon: "feed", color: "text-[#f1c46e]" },
+  { id: "channels", label: "Channels", icon: "channels", color: "text-[#c3adff]" },
+  { id: "kyle", label: "Kyle", icon: "sparkles", color: "text-[#8ee1b8]" },
+];
 type ChatAppearance = { accent_color: ConversationAccentColor; background: ConversationBackground };
 type ConversationControls = {
   muted: boolean;
@@ -610,10 +625,10 @@ export default function ChatterboxApp() {
   const [customEmojis, setCustomEmojis] = useState<CustomEmoji[]>([]);
   const [stories, setStories] = useState<UserStory[]>([]);
   const [notifications, setNotifications] = useState<Notification[]>([]);
-  const [notificationsOpen, setNotificationsOpen] = useState(false);
+  const [notificationFilter, setNotificationFilter] = useState<NotificationFilter>("all");
   const [selectedId, setSelectedId] = useState("");
   const [chatSearch, setChatSearch] = useState("");
-  const [chatFilter, setChatFilter] = useState<"all" | "unread" | "groups">("all");
+  const [chatFilter, setChatFilter] = useState<"all" | "unread" | "groups" | "archived">("all");
   const [chatSettingsOpen, setChatSettingsOpen] = useState(false);
   const [chatSettingsError, setChatSettingsError] = useState("");
   const [conversationControlsError, setConversationControlsError] = useState("");
@@ -640,7 +655,7 @@ export default function ChatterboxApp() {
   const [messages, setMessages] = useState<Message[]>([]);
   const [messageConversationId, setMessageConversationId] = useState("");
   const [loadingConversationId, setLoadingConversationId] = useState("");
-  const [panel, setPanel] = useState<"chats" | "people" | "requests" | "statuses" | "feed" | "profile" | "calls">("chats");
+  const [panel, setPanel] = useState<MainPanel>("chats");
   const [profileDialogOpen, setProfileDialogOpen] = useState(false);
   const [profileDetailsUserId, setProfileDetailsUserId] = useState("");
   const [eventDialogOpen, setEventDialogOpen] = useState(false);
@@ -669,6 +684,15 @@ export default function ChatterboxApp() {
   const [storyPrivacyError, setStoryPrivacyError] = useState("");
   const [storyViewerUserId, setStoryViewerUserId] = useState("");
   const [shareContactOpen, setShareContactOpen] = useState(false);
+  const [phoneContactName, setPhoneContactName] = useState("");
+  const [phoneContactNumber, setPhoneContactNumber] = useState("");
+  const [composerToolsOpen, setComposerToolsOpen] = useState(false);
+  const [recordingVoice, setRecordingVoice] = useState(false);
+  const [voiceRecordingSeconds, setVoiceRecordingSeconds] = useState(0);
+  const [audioAttachmentUrl, setAudioAttachmentUrl] = useState("");
+  const [stickerMediaOpen, setStickerMediaOpen] = useState(false);
+  const [stickerMediaFile, setStickerMediaFile] = useState<File | null>(null);
+  const [stickerMediaUrl, setStickerMediaUrl] = useState("");
   const [typingUserIds, setTypingUserIds] = useState<string[]>([]);
   const [storyViewerIndex, setStoryViewerIndex] = useState(0);
   const [storyViewersOpenForId, setStoryViewersOpenForId] = useState("");
@@ -692,16 +716,66 @@ export default function ChatterboxApp() {
   const [profileError, setProfileError] = useState("");
   const bottomRef = useRef<HTMLDivElement>(null);
   const attachmentInputRef = useRef<HTMLInputElement>(null);
+  const stickerFileInputRef = useRef<HTMLInputElement>(null);
+  const voiceRecorderRef = useRef<MediaRecorder | null>(null);
+  const voiceStreamRef = useRef<MediaStream | null>(null);
+  const voiceStartedAtRef = useRef(0);
   const presenceSessionIdRef = useRef("");
   const typingLastSentAtRef = useRef(0);
   const storyFileInputRef = useRef<HTMLInputElement>(null);
   const lastMessageId = messages.at(-1)?.id;
   const [now, setNow] = useState<number | null>(null);
 
+  useEffect(() => {
+    if (!recordingVoice) return;
+    const timer = window.setInterval(() => {
+      const elapsed = Math.floor((Date.now() - voiceStartedAtRef.current) / 1000);
+      setVoiceRecordingSeconds(elapsed);
+      if (elapsed >= 120) {
+        const recorder = voiceRecorderRef.current;
+        if (recorder && recorder.state !== "inactive") recorder.stop();
+      }
+    }, 500);
+    return () => window.clearInterval(timer);
+  }, [recordingVoice]);
+
+  useEffect(() => () => {
+    const recorder = voiceRecorderRef.current;
+    if (recorder && recorder.state !== "inactive") recorder.stop();
+    voiceStreamRef.current?.getTracks().forEach((track) => track.stop());
+  }, []);
+
+  useEffect(() => () => {
+    if (stickerMediaUrl) URL.revokeObjectURL(stickerMediaUrl);
+  }, [stickerMediaUrl]);
+
+  useEffect(() => {
+    let active = true;
+    if (!attachmentFile?.type.startsWith("audio/")) {
+      queueMicrotask(() => { if (active) setAudioAttachmentUrl(""); });
+      return () => { active = false; };
+    }
+    const previewUrl = URL.createObjectURL(attachmentFile);
+    queueMicrotask(() => { if (active) setAudioAttachmentUrl(previewUrl); });
+    return () => { active = false; URL.revokeObjectURL(previewUrl); };
+  }, [attachmentFile]);
+
   const refreshNotifications = useCallback(async () => {
     const result = await api<{ notifications: Notification[] }>("/api/v1/notifications");
-    setNotifications(result.notifications);
-  }, []);
+    const unreadInOpenChat = selectedId
+      ? result.notifications.filter((notification) => notification.conversation_id === selectedId && !notification.read_at).map((notification) => notification.notification_id)
+      : [];
+    if (unreadInOpenChat.length > 0) {
+      await api("/api/v1/notifications", {
+        method: "PATCH",
+        body: JSON.stringify({ ids: unreadInOpenChat }),
+      });
+    }
+    const openedAt = unreadInOpenChat.length ? new Date().toISOString() : "";
+    setNotifications(result.notifications.map((notification) => unreadInOpenChat.includes(notification.notification_id)
+      ? { ...notification, read_at: notification.read_at ?? openedAt }
+      : notification));
+  }, [selectedId]);
 
   const refreshFollowRequests = useCallback(async () => {
     try {
@@ -832,6 +906,10 @@ export default function ChatterboxApp() {
     queueMicrotask(() => {
       if (!alive) return;
       void loadMessages(selectedId)
+        .then(async () => {
+          const refreshed = await api<{ conversations: ConversationSummary[] }>("/api/v1/conversations");
+          if (alive) setConversations(refreshed.conversations);
+        })
         .catch((loadError) => {
           if (alive) setError(loadError instanceof Error ? loadError.message : "Could not load messages.");
         })
@@ -1023,6 +1101,11 @@ export default function ChatterboxApp() {
         { event: "INSERT", schema: "public", table: "user_notifications", filter: `recipient_id=eq.${user.id}` },
         refresh,
       )
+      .on(
+        "postgres_changes",
+        { event: "UPDATE", schema: "public", table: "user_notifications", filter: `recipient_id=eq.${user.id}` },
+        refresh,
+      )
       .subscribe();
     return () => {
       alive = false;
@@ -1046,7 +1129,7 @@ export default function ChatterboxApp() {
 
   useEffect(() => {
     if (!selectedId || !user) {
-      setTypingUserIds([]);
+      queueMicrotask(() => setTypingUserIds([]));
       return;
     }
     let active = true;
@@ -1068,7 +1151,7 @@ export default function ChatterboxApp() {
     return () => {
       active = false;
       window.clearInterval(timer);
-      setTypingUserIds([]);
+      queueMicrotask(() => setTypingUserIds([]));
       void api(`/api/v1/conversations/${selectedId}/typing`, {
         method: "POST",
         body: JSON.stringify({ typing: false }),
@@ -1212,13 +1295,15 @@ export default function ChatterboxApp() {
   const visibleConversations = useMemo(() => {
     const normalizedSearch = chatSearch.trim().toLocaleLowerCase();
     return conversations.filter((conversation) => {
+      const archived = Boolean(conversation.archived_at);
       const name = conversation.title ?? conversation.other_display_name ?? "Conversation";
       const matchesSearch = !normalizedSearch || name.toLocaleLowerCase().includes(normalizedSearch) ||
         (conversation.last_message_body ?? "").toLocaleLowerCase().includes(normalizedSearch);
-      const matchesFilter = chatFilter === "all" ||
+      const matchesArchive = chatFilter === "archived" ? archived : !archived;
+      const matchesFilter = chatFilter === "archived" || chatFilter === "all" ||
         (chatFilter === "unread" && conversation.unread_count > 0) ||
         (chatFilter === "groups" && conversation.conversation_type === "group");
-      return matchesSearch && matchesFilter;
+      return matchesSearch && matchesArchive && matchesFilter;
     });
   }, [chatFilter, chatSearch, conversations]);
 
@@ -1322,6 +1407,12 @@ export default function ChatterboxApp() {
 
   const incomingRequests = requests.filter((request) => request.to_user_id === user?.id);
   const unreadNotificationCount = notifications.filter((notification) => !notification.read_at).length;
+  const visibleNotifications = notifications.filter((notification) => {
+    if (notificationFilter === "messages") return notification.notification_type === "message" || notification.notification_type === "story_reply";
+    if (notificationFilter === "requests") return notification.notification_type === "contact_request";
+    if (notificationFilter === "statuses") return notification.notification_type === "story_reaction";
+    return true;
+  });
   const outgoingIds = new Set(requests.filter((request) => request.from_user_id === user?.id).map((request) => request.to_user_id));
   const visibleSearchResults = query.trim().replace(/^@/, "").length >= 2 ? searchResults : [];
   const visibleMessages = messageConversationId === selectedId
@@ -1355,6 +1446,14 @@ export default function ChatterboxApp() {
     : null;
 
   function selectConversation(conversationId: string) {
+    const relatedUnread = conversationId
+      ? notifications.filter((notification) => notification.conversation_id === conversationId && !notification.read_at).map((notification) => notification.notification_id)
+      : [];
+    if (relatedUnread.length) {
+      void markNotificationsRead(relatedUnread).catch((notificationError) => {
+        setError(notificationError instanceof Error ? notificationError.message : "We could not update that notification.");
+      });
+    }
     const nextConversation = conversations.find((conversation) => conversation.conversation_id === conversationId);
     const nextIncognitoMode = conversationControlsState?.conversationId === conversationId
       ? conversationControlsState.controls.incognitoMode
@@ -1471,17 +1570,29 @@ export default function ChatterboxApp() {
     setConversations(refreshed.conversations);
   }
 
-  async function deleteConversationChat() {
+  async function archiveConversationChat(archived = true) {
     if (!selectedId) return;
     const conversationId = selectedId;
     await api(`/api/v1/conversations/${conversationId}/controls`, {
       method: "PATCH",
-      body: JSON.stringify({ action: "archive", archived: true }),
+      body: JSON.stringify({ action: "archive", archived }),
     });
     setChatSettingsOpen(false);
-    selectConversation("");
+    if (archived) selectConversation("");
     const refreshed = await api<{ conversations: ConversationSummary[] }>("/api/v1/conversations");
     setConversations(refreshed.conversations);
+  }
+
+  async function toggleConversationArchive(conversation: ConversationSummary) {
+    const archived = !conversation.archived_at;
+    await api(`/api/v1/conversations/${conversation.conversation_id}/controls`, {
+      method: "PATCH",
+      body: JSON.stringify({ action: "archive", archived }),
+    });
+    setConversations((current) => current.map((item) => item.conversation_id === conversation.conversation_id
+      ? { ...item, archived_at: archived ? new Date().toISOString() : null }
+      : item));
+    if (archived && selectedId === conversation.conversation_id) selectConversation("");
   }
 
   async function saveGroupTitle(title: string) {
@@ -1550,7 +1661,6 @@ export default function ChatterboxApp() {
   }
 
   async function openNotification(notification: Notification) {
-    setNotificationsOpen(false);
     try {
       if (!notification.read_at) await markNotificationsRead([notification.notification_id]);
     } catch (notificationError) {
@@ -2077,7 +2187,8 @@ export default function ChatterboxApp() {
     event.preventDefault();
     const body = draft.trim();
     const file = attachmentFile;
-    if ((!body && !file) || !selectedId || busy) return;
+    const messageBody = !body && file?.type.startsWith("audio/") ? "Voice note" : body;
+    if ((!messageBody && !file) || !selectedId || busy) return;
     const sendingViewOnce = viewOnceMode;
     const replyingTo = replyTarget;
     const replyingToStoryId = storyReplyTargetId;
@@ -2111,7 +2222,7 @@ export default function ChatterboxApp() {
       const result = await api<{ message: Message }>(`/api/v1/conversations/${selectedId}/messages`, {
         method: "POST",
         body: JSON.stringify({
-          body,
+          body: messageBody,
           clientMessageId: crypto.randomUUID(),
           replyToMessageId: replyingTo?.id ?? null,
           storyReplyToId: replyingToStoryId || null,
@@ -2176,6 +2287,183 @@ export default function ChatterboxApp() {
     }
   }
 
+  async function prepareStickerFile(file: File | undefined) {
+    if (!file) return;
+    setError("");
+    const imageAllowed = /^image\/(jpeg|png|webp|gif)$/.test(file.type);
+    const videoAllowed = /^video\/(mp4|webm)$/.test(file.type);
+    if ((!imageAllowed && !videoAllowed) || file.size > 10 * 1024 * 1024) {
+      setError("Choose a PNG, JPG, WebP, GIF, MP4 or WebM sticker under 10 MB.");
+      return;
+    }
+    const previewUrl = URL.createObjectURL(file);
+    if (videoAllowed) {
+      try {
+        const duration = await new Promise<number>((resolve, reject) => {
+          const preview = document.createElement("video");
+          preview.preload = "metadata";
+          preview.onloadedmetadata = () => resolve(preview.duration);
+          preview.onerror = () => reject(new Error("We could not read that video."));
+          preview.src = previewUrl;
+        });
+        if (!Number.isFinite(duration) || duration <= 0 || duration > 10) {
+          URL.revokeObjectURL(previewUrl);
+          setError("Animated stickers must be 10 seconds or shorter.");
+          return;
+        }
+      } catch (stickerError) {
+        URL.revokeObjectURL(previewUrl);
+        setError(stickerError instanceof Error ? stickerError.message : "We could not read that video.");
+        return;
+      }
+    }
+    setStickerMediaFile(file);
+    setStickerMediaUrl(previewUrl);
+    setStickerMediaOpen(true);
+    setComposerToolsOpen(false);
+  }
+
+  async function sendStickerMedia() {
+    const file = stickerMediaFile;
+    const conversationId = selectedId;
+    if (!file || !conversationId || !user || busy) return;
+    setBusy(true);
+    setError("");
+    let uploadedPath: string | null = null;
+    let supabaseClient: ReturnType<typeof createSupabaseBrowserClient> | null = null;
+    try {
+      supabaseClient = createSupabaseBrowserClient();
+      uploadedPath = `${conversationId}/${user.id}/${crypto.randomUUID()}`;
+      const { error: uploadError } = await supabaseClient.storage.from("chat-uploads").upload(uploadedPath, file, {
+        cacheControl: "3600",
+        contentType: file.type,
+        upsert: false,
+      });
+      if (uploadError) throw new Error("We could not upload that sticker. Please try again.");
+      const result = await api<{ message: Message }>(`/api/v1/conversations/${conversationId}/messages`, {
+        method: "POST",
+        body: JSON.stringify({
+          body: "",
+          clientMessageId: crypto.randomUUID(),
+          messageKind: "sticker",
+          metadata: { stickerMedia: true },
+          attachment: { path: uploadedPath, name: file.name, mimeType: file.type, size: file.size },
+        }),
+      });
+      uploadedPath = null;
+      setMessages((current) => current.some((message) => message.id === result.message.id)
+        ? current
+        : [...current, { ...result.message, attachment_url: stickerMediaUrl }]);
+      setStickerMediaOpen(false);
+      setStickerMediaFile(null);
+      await loadMessages(conversationId).catch(() => undefined);
+      setStickerMediaUrl("");
+      const refreshed = await api<{ conversations: ConversationSummary[] }>("/api/v1/conversations");
+      setConversations(refreshed.conversations);
+    } catch (stickerError) {
+      if (uploadedPath && supabaseClient) await supabaseClient.storage.from("chat-uploads").remove([uploadedPath]);
+      setError(stickerError instanceof Error ? stickerError.message : "We could not send that sticker.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function stopVoiceRecording() {
+    const recorder = voiceRecorderRef.current;
+    if (recorder && recorder.state !== "inactive") recorder.stop();
+  }
+
+  async function startVoiceRecording() {
+    if (!selectedId || busy || viewOnceMode || recordingVoice) return;
+    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
+      setError("Voice notes are not supported in this browser. Try a current mobile or desktop browser.");
+      return;
+    }
+    try {
+      setError("");
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      voiceStreamRef.current = stream;
+      const mimeType = ["audio/webm;codecs=opus", "audio/mp4", "audio/ogg;codecs=opus"].find((type) => MediaRecorder.isTypeSupported(type));
+      const recorder = new MediaRecorder(stream, mimeType ? { mimeType } : undefined);
+      const chunks: BlobPart[] = [];
+      recorder.ondataavailable = (event) => { if (event.data.size > 0) chunks.push(event.data); };
+      recorder.onerror = () => setError("The voice note could not be recorded. Please try again.");
+      recorder.onstop = () => {
+        const audio = new Blob(chunks, { type: recorder.mimeType || "audio/webm" });
+        stream.getTracks().forEach((track) => track.stop());
+        voiceStreamRef.current = null;
+        voiceRecorderRef.current = null;
+        setRecordingVoice(false);
+        if (!audio.size) return;
+        const extension = audio.type.includes("mp4") ? "m4a" : audio.type.includes("ogg") ? "ogg" : "webm";
+        const note = new File([audio], `voice-note-${Date.now()}.${extension}`, { type: audio.type });
+        if (note.size > 10 * 1024 * 1024) {
+          setError("That voice note is over 10 MB. Record a shorter note and try again.");
+          return;
+        }
+        setAttachmentFile(note);
+        setVoiceRecordingSeconds(0);
+      };
+      voiceStartedAtRef.current = Date.now();
+      setVoiceRecordingSeconds(0);
+      recorder.start(250);
+      voiceRecorderRef.current = recorder;
+      setRecordingVoice(true);
+    } catch (recordError) {
+      voiceStreamRef.current?.getTracks().forEach((track) => track.stop());
+      voiceStreamRef.current = null;
+      setError(recordError instanceof Error && recordError.name === "NotAllowedError"
+        ? "Allow microphone access to record a voice note."
+        : "We could not start recording. Please try again.");
+    }
+  }
+
+  async function pickPhoneContact() {
+    type PhoneRecord = { name?: string[]; tel?: string[] };
+    const phoneContacts = (navigator as Navigator & {
+      contacts?: { select: (properties: Array<"name" | "tel">, options?: { multiple?: boolean }) => Promise<PhoneRecord[]> };
+    }).contacts;
+    if (!phoneContacts || !window.isSecureContext) {
+      setError("This browser cannot open your phone contacts here. Enter the contact name and number below.");
+      return;
+    }
+    try {
+      const [contact] = await phoneContacts.select(["name", "tel"], { multiple: false });
+      if (!contact) return;
+      setPhoneContactName(contact.name?.[0] ?? "");
+      setPhoneContactNumber(contact.tel?.[0] ?? "");
+    } catch (pickerError) {
+      if (pickerError instanceof Error && pickerError.name === "AbortError") return;
+      setError("We could not open your phone contacts. Enter the contact name and number below.");
+    }
+  }
+
+  async function sharePhoneContact() {
+    const name = phoneContactName.trim().replace(/[\u0000-\u001f\u007f]/g, "");
+    const phoneNumber = phoneContactNumber.trim();
+    if (!name || name.length > 120 || phoneNumber.length < 5 || phoneNumber.length > 40 || !/^[+\d(). -]+$/.test(phoneNumber)) {
+      setError("Enter a contact name and a valid phone number.");
+      return;
+    }
+    if (!selectedId || busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      const result = await api<{ message: Message }>(`/api/v1/conversations/${selectedId}/messages`, {
+        method: "POST",
+        body: JSON.stringify({ body: "", clientMessageId: crypto.randomUUID(), messageKind: "contact", metadata: { contactName: name, phoneNumber } }),
+      });
+      setMessages((current) => current.some((message) => message.id === result.message.id) ? current : [...current, result.message]);
+      setShareContactOpen(false);
+      setPhoneContactName("");
+      setPhoneContactNumber("");
+    } catch (shareError) {
+      setError(shareError instanceof Error ? shareError.message : "We could not share that contact.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function shareContact(contact: Contact) {
     if (!selectedId || busy) return;
     setBusy(true);
@@ -2187,6 +2475,8 @@ export default function ChatterboxApp() {
       });
       setMessages((current) => current.some((message) => message.id === result.message.id) ? current : [...current, result.message]);
       setShareContactOpen(false);
+      setPhoneContactName("");
+      setPhoneContactNumber("");
     } catch (shareError) {
       setError(shareError instanceof Error ? shareError.message : "We could not share that contact.");
     } finally {
@@ -2393,69 +2683,31 @@ export default function ChatterboxApp() {
 
   return (
     <main className="chat-app min-h-screen bg-[#0C1112] p-3 text-[#EAF0EE] sm:p-5">
-      <div className="chat-workspace mx-auto flex min-h-[calc(100vh-1.5rem)] max-w-[1500px] flex-col overflow-hidden rounded-[1.75rem] border border-[#2A3436] bg-[#151C1E] shadow-[0_20px_70px_rgba(0,0,0,0.32)] sm:min-h-[calc(100vh-2.5rem)] lg:flex-row" data-selected={selectedId || panel === "feed" || panel === "profile" || panel === "calls" ? "true" : "false"}>
+      <header className="chat-brandbar"><BrandLogo size="small" tone="dark" /><button type="button" onClick={() => { setSelectedId(""); setPanel("profile"); }} aria-label="Open your profile" className="chat-mobile-profile"><Avatar name={profile.display_name} src={profile.avatar_url ?? undefined} size="md" /></button></header>
+      <div className="chat-workspace mx-auto flex min-h-[calc(100vh-1.5rem)] max-w-[1500px] flex-col overflow-hidden rounded-[1.75rem] border border-[#2A3436] bg-[#151C1E] shadow-[0_20px_70px_rgba(0,0,0,0.32)] sm:min-h-[calc(100vh-2.5rem)] lg:flex-row" data-panel={panel} data-chat-open={selectedId ? "true" : "false"} data-selected={selectedId || panel === "feed" || panel === "channels" || panel === "kyle" || panel === "profile" || panel === "calls" ? "true" : "false"}>
+        <nav className="chat-primary-nav" aria-label="Main sections">
+          <Link href="/" className="chat-nav-wordmark" aria-label="Chatterbox home"><BrandLogo size="small" tone="dark" showWordmark={false} /></Link>
+          <div className="chat-primary-nav-items">
+            {primaryNavItems.map((item) => (
+              <button key={item.id} type="button" onClick={() => { setSelectedId(""); setPanel(item.id); setError(""); }} aria-current={panel === item.id ? "page" : undefined} className={`chat-primary-nav-item ${panel === item.id ? "is-active" : ""}`}>
+                <span className={`chat-primary-nav-icon ${item.color}`}><ChatIcon name={item.icon} size={21} /></span>
+                <span>{item.label}</span>
+                {item.id === "notifications" && unreadNotificationCount > 0 && <span className="chat-primary-nav-badge">{unreadNotificationCount > 99 ? "99+" : unreadNotificationCount}</span>}
+              </button>
+            ))}
+          </div>
+          <button type="button" onClick={() => { setSelectedId(""); setPanel("profile"); }} aria-label="Open your profile" aria-current={panel === "profile" ? "page" : undefined} className={`chat-nav-profile ${panel === "profile" ? "is-active" : ""}`}><Avatar name={profile.display_name} src={profile.avatar_url ?? undefined} /><span className="min-w-0"><strong>{profile.display_name}</strong><small>@{profile.chatter_tag}</small></span></button>
+        </nav>
         <aside className="chat-sidebar relative flex w-full shrink-0 flex-col border-b border-[#2A3436] bg-[#151B1D] lg:w-[380px] lg:border-b-0 lg:border-r">
           <div className="chat-sidebar-header flex items-center justify-between px-5 py-5">
-            <Link href="/" className="chat-logo" aria-label="Chatterbox home"><span className="chat-logo-mark">c</span><span>chatterbox<span className="chat-logo-dot">.</span></span></Link>
-            <div className="flex items-center gap-1">
-              <button
-                type="button"
-                aria-label={`Notifications${unreadNotificationCount ? `, ${unreadNotificationCount} unread` : ""}`}
-                aria-expanded={notificationsOpen}
-                onClick={() => setNotificationsOpen((open) => !open)}
-                className="chat-icon-button relative"
-              >
-                <ChatIcon name="bell" />
-                {unreadNotificationCount > 0 && <span className="absolute -right-0.5 -top-0.5 flex min-h-4 min-w-4 items-center justify-center rounded-full bg-[#E6658C] px-1 text-[9px] font-bold leading-none text-white">{unreadNotificationCount > 99 ? "99+" : unreadNotificationCount}</span>}
-              </button>
-              <button type="button" onClick={() => void signOut()} disabled={busy} className="rounded-lg px-3 py-2 text-xs font-semibold text-[#746E92] hover:bg-[#F0EEFF]">Sign out</button>
+            <h1 className="chat-sidebar-title">{panel === "chats" ? "Messages" : panel === "people" ? "People" : panel === "notifications" ? "Notifications" : panel === "requests" ? "Requests" : panel === "statuses" ? "Statuses" : panel === "channels" ? "Channels" : panel === "kyle" ? "Kyle" : "Chatterbox"}</h1>
+            <div className="flex items-center gap-2">
+              {panel === "chats" && <button type="button" onClick={() => { setError(""); setGroupError(""); setGroupDialogOpen(true); }} disabled={busy || contacts.length < 2} aria-label="Create a group chat" title="Create a group chat" className="chat-new-chat-button"><ChatIcon name="plus" size={18} /></button>}
+              {panel === "people" && <button type="button" onClick={() => setPanel("requests")} className="chat-header-action">Requests{incomingRequests.length > 0 && <span>{incomingRequests.length}</span>}</button>}
+              {panel === "notifications" && unreadNotificationCount > 0 && <button type="button" onClick={() => void markNotificationsRead(null).catch((markError) => setError(markError instanceof Error ? markError.message : "Could not mark notifications read."))} className="chat-header-action">Mark all read</button>}
+              {panel === "statuses" && <button type="button" onClick={() => void openStoryComposer()} aria-label="Add status" className="chat-new-chat-button"><ChatIcon name="plus" size={18} /></button>}
             </div>
           </div>
-          {notificationsOpen && (
-            <section aria-label="Notifications" className="absolute left-3 right-3 top-[4.25rem] z-40 flex max-h-[min(70vh,520px)] flex-col overflow-hidden rounded-2xl border border-[#E8E5FA] bg-white shadow-[0_18px_55px_rgba(42,29,111,0.20)]">
-              <header className="flex items-center justify-between border-b border-[#EEEAFB] px-4 py-3">
-                <div>
-                  <h2 className="text-sm font-bold">Notifications</h2>
-                  <p className="text-[11px] text-[#8A84A6]">{unreadNotificationCount ? `${unreadNotificationCount} unread` : "You're all caught up"}</p>
-                </div>
-                <div className="flex items-center gap-1">
-                  {unreadNotificationCount > 0 && <button type="button" onClick={() => void markNotificationsRead(null).catch((markError) => setError(markError instanceof Error ? markError.message : "Could not mark notifications read."))} className="rounded-lg px-2 py-1.5 text-[10px] font-semibold text-[#5B4BDB] hover:bg-[#F0EEFF]">Mark all read</button>}
-                  <button type="button" onClick={() => setNotificationsOpen(false)} aria-label="Close notifications" className="rounded-lg px-2 py-1 text-lg leading-none text-[#8A84A6] hover:bg-[#F0EEFF]">×</button>
-                </div>
-              </header>
-              <div className="min-h-0 flex-1 overflow-y-auto p-2">
-                {notifications.length === 0 ? (
-                  <p className="px-3 py-8 text-center text-sm text-[#8A84A6]">New messages, contact requests and status activity will show up here.</p>
-                ) : notifications.map((notification) => {
-                  const actor = notification.actor_display_name ?? "Someone";
-                  const description = notification.notification_type === "contact_request"
-                    ? "sent you a contact request"
-                    : notification.notification_type === "story_reply"
-                      ? "replied to your status"
-                      : notification.notification_type === "story_reaction"
-                        ? `${notification.reaction ?? "✨"} reacted to your status`
-                        : "sent you a message";
-                  return (
-                    <button
-                      key={notification.notification_id}
-                      type="button"
-                      onClick={() => void openNotification(notification)}
-                      className={`flex w-full items-start gap-3 rounded-xl px-3 py-3 text-left transition hover:bg-[#F5F3FF] ${notification.read_at ? "" : "bg-[#F6F4FF]"}`}
-                    >
-                      <span className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[#EEEAFE] text-base text-[#5B4BDB]" aria-hidden="true">
-                        {notification.notification_type === "contact_request" ? "＋" : notification.notification_type === "story_reaction" ? notification.reaction ?? "✨" : notification.notification_type === "story_reply" ? "◌" : "✉"}
-                      </span>
-                      <span className="min-w-0 flex-1">
-                        <span className="block text-xs leading-5 text-[#393254]"><span className="font-bold">{actor}</span> {description}</span>
-                        <time className="mt-1 block text-[10px] text-[#9690AF]">{new Date(notification.created_at).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}</time>
-                      </span>
-                      {!notification.read_at && <span className="mt-2 h-2 w-2 shrink-0 rounded-full bg-[#5B4BDB]" aria-label="Unread" />}
-                    </button>
-                  );
-                })}
-              </div>
-            </section>
-          )}
           <div className="chat-profile-button flex items-center gap-2 px-5 pb-5 text-left">
             <button type="button" onClick={() => { setSelectedId(""); setPanel("profile"); }} className="flex min-w-0 flex-1 items-center gap-3 rounded-xl py-2 text-left hover:bg-[#F7F6FD]" aria-label="Open your profile">
               <Avatar name={profile.display_name} src={profile.avatar_url ?? undefined} />
@@ -2532,60 +2784,96 @@ export default function ChatterboxApp() {
               {storyGroups.filter((group) => group.userId !== user?.id).length === 0 && <p className="self-center py-2 text-[11px] text-[#A19BB8]">No new statuses yet.</p>}
             </div>
           </section>
-          <div className="chat-panel-tabs grid grid-cols-4 gap-1 border-y border-[#EEEAFB] px-2 py-2">
-            {(["chats", "people", "requests", "statuses", "feed", "calls", "profile"] as const).map((item) => (
-              <button key={item} type="button" onClick={() => { setSelectedId(""); setPanel(item); }} aria-pressed={panel === item} className={`chat-panel-tab flex items-center justify-center gap-2 rounded-lg px-2 py-2 text-xs font-semibold capitalize transition ${panel === item ? "bg-[#EEEAFE] text-[#5143C9]" : "text-[#807A9A] hover:bg-[#F5F3FF]"}`}>
-                {item === "chats" || item === "people" || item === "requests" || item === "statuses"
-                  ? <ChatIcon name={item === "chats" ? "chats" : item === "people" ? "people" : item === "requests" ? "requests" : "status"} size={17} />
-                  : <span aria-hidden="true">{item === "feed" ? "▧" : item === "calls" ? "☎" : "◎"}</span>}
-                <span>{item === "profile" ? "Profile" : item}{item === "requests" && incomingRequests.length > 0 ? ` · ${incomingRequests.length}` : ""}</span>
-              </button>
-            ))}
-          </div>
           {error && <p role="alert" className="mx-4 mt-3 rounded-xl bg-rose-50 p-3 text-xs text-rose-700">{error}</p>}
 
           <div className="chat-conversation-scroll min-h-0 flex-1 overflow-y-auto px-3 py-3">
+            {panel === "notifications" && (
+              <section aria-label="Notifications" className="chat-notifications-page">
+                <div className="chat-notification-filters" role="group" aria-label="Filter notifications">
+                  {(["all", "messages", "requests", "statuses"] as const).map((filter) => (
+                    <button key={filter} type="button" aria-pressed={notificationFilter === filter} onClick={() => setNotificationFilter(filter)}>{filter === "all" ? "All" : filter === "messages" ? "Messages" : filter === "requests" ? "Requests" : "Statuses"}</button>
+                  ))}
+                </div>
+                {visibleNotifications.length === 0 ? (
+                  <div className="chat-notifications-empty"><ChatIcon name="bell" size={26} /><h2>{notifications.length ? "No updates in this filter" : "You’re all caught up"}</h2><p>New messages, requests and status activity will appear here.</p></div>
+                ) : <>
+                  <h2 className="chat-notification-day">Recent</h2>
+                  <div className="chat-notification-list">
+                    {visibleNotifications.map((notification) => {
+                      const actor = notification.actor_display_name ?? "Someone";
+                      const description = notification.notification_type === "contact_request"
+                        ? "sent you a contact request"
+                        : notification.notification_type === "story_reply"
+                          ? "replied to your status"
+                          : notification.notification_type === "story_reaction"
+                            ? `${notification.reaction ?? "✨"} reacted to your status`
+                            : "sent you a message";
+                      const icon = notification.notification_type === "contact_request" ? "people" : notification.notification_type === "story_reaction" ? "status" : notification.notification_type === "message" || notification.notification_type === "story_reply" ? "chats" : "bell";
+                      return <button key={notification.notification_id} type="button" onClick={() => void openNotification(notification)} className={`chat-notification-row ${notification.read_at ? "" : "is-unread"}`}>
+                        <span className="chat-notification-dot" aria-hidden="true" />
+                        <span className="chat-notification-avatar"><ChatIcon name={icon} size={20} /></span>
+                        <span className="min-w-0 flex-1"><span className="block text-sm leading-6"><strong>{actor}</strong> {description}</span><time className="mt-1 block text-xs text-[#9aa6a2]">{new Date(notification.created_at).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}</time></span>
+                        {!notification.read_at && <span className="chat-unread-dot" aria-label="Unread" />}
+                      </button>;
+                    })}
+                  </div>
+                </>}
+              </section>
+            )}
+
+            {panel === "statuses" && (
+              <section aria-label="Recent statuses" className="chat-statuses-page">
+                <div className="chat-statuses-heading"><div><h2>Recent updates</h2><p>Statuses disappear after 24 hours.</p></div><button type="button" onClick={() => void openStoryComposer()} className="chat-header-action">＋ Add status</button></div>
+                {storyGroups.filter((group) => group.userId !== user?.id).length === 0 ? <p className="chat-empty-note">No new statuses yet. Add a status to let your contacts know what’s happening.</p> : <div className="chat-status-list">
+                  {storyGroups.filter((group) => group.userId !== user?.id).map((group) => {
+                    const story = group.stories.at(-1);
+                    if (!story) return null;
+                    const contact = contacts.find((item) => item.user_id === group.userId);
+                    const author = story.author_display_name ?? contact?.display_name ?? "Chatterbox member";
+                    const storyIndex = group.stories.findIndex((item) => item.id === story.id);
+                    return <button key={group.userId} type="button" onClick={() => { setStoryViewerUserId(group.userId); setStoryViewerIndex(storyIndex); }} className="chat-status-row">
+                      <span className="chat-status-row-avatar"><Avatar name={author} src={story.author_avatar_url ?? contact?.avatar_url ?? undefined} /></span>
+                      <span className="min-w-0 flex-1"><strong className="block truncate">{author}</strong><time className="mt-1 block text-xs text-[#9aa6a2]">{new Date(story.created_at).toLocaleString([], { hour: "numeric", minute: "2-digit" })}</time></span>
+                      <span className="chat-status-caption">{story.caption || "Shared a moment"}</span>
+                      {story.media_url && isPreviewableImage(story.media_mime_type) && (
+                        // eslint-disable-next-line @next/next/no-img-element -- Status thumbnails use short-lived authenticated storage URLs.
+                        <img src={story.media_url} alt="" className="chat-status-thumbnail" />
+                      )}
+                      {story.media_url && isPreviewableVideo(story.media_mime_type) && <video src={story.media_url} muted playsInline preload="metadata" className="chat-status-thumbnail" />}
+                      <span className="chat-status-expiry">24h</span>
+                    </button>;
+                  })}
+                </div>}
+              </section>
+            )}
+
             {panel === "chats" && (
               <section aria-label="Conversations">
                 <div className="mb-2 flex items-center justify-between px-2">
-                  <h2 className="text-sm font-bold text-[#EAF0EE]">Chats</h2>
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setError("");
-                        setGroupError("");
-                        setGroupDialogOpen(true);
-                      }}
-                      disabled={busy || contacts.length < 2}
-                      title={contacts.length < 2 ? "Add at least two contacts first" : "Create a group chat"}
-                      className="chat-new-group-button"
-                    >
-                      <ChatIcon name="plus" size={16} /> New group
-                    </button>
-                  </div>
+                  <h2 className="text-sm font-bold text-[#EAF0EE]">{chatFilter === "archived" ? "Archived chats" : "Recent"}</h2>
                 </div>
                 <div className="chat-search-box mb-3">
                   <ChatIcon name="search" size={18} />
                   <input value={chatSearch} onChange={(event) => setChatSearch(event.target.value)} placeholder="Search or start a new chat" aria-label="Search chats" />
                 </div>
                 <div className="chat-filter-list" role="group" aria-label="Filter chats">
-                  {(["all", "unread", "groups"] as const).map((filter) => (
+                  {(["all", "unread", "groups", "archived"] as const).map((filter) => (
                     <button key={filter} type="button" aria-pressed={chatFilter === filter} className="chat-filter-chip" onClick={() => setChatFilter(filter)}>
-                      {filter === "all" ? "All" : filter === "unread" ? "Unread" : "Groups"}
+                      {filter === "all" ? "All" : filter === "unread" ? "Unread" : filter === "groups" ? "Groups" : "Archived"}
                     </button>
                   ))}
                 </div>
                 {conversations.length === 0 ? (
                   <p className="rounded-xl px-3 py-5 text-sm leading-6 text-[#8A84A6]">Your conversations will appear here. Add a contact to start a chat.</p>
                 ) : visibleConversations.length === 0 ? (
-                  <p className="rounded-xl px-3 py-5 text-sm leading-6 text-[#8A84A6]">No chats match those filters.</p>
+                  <p className="rounded-xl px-3 py-5 text-sm leading-6 text-[#8A84A6]">{chatFilter === "archived" ? "No archived chats." : "No chats match those filters."}</p>
                 ) : visibleConversations.map((conversation) => {
                   const name = conversation.title ?? conversation.other_display_name ?? "Conversation";
                   const isActive = conversation.conversation_id === selectedId &&
                     conversation.other_user_id && presenceByUserId[conversation.other_user_id]?.presence_status === "online";
                   return (
-                    <button key={conversation.conversation_id} type="button" aria-current={selectedId === conversation.conversation_id ? "true" : undefined} onClick={() => selectConversation(conversation.conversation_id)} className={`chat-conversation-row flex w-full items-center gap-3 rounded-2xl p-3 text-left transition ${selectedId === conversation.conversation_id ? "bg-[#F0EEFF]" : "hover:bg-[#F7F6FD]"}`}>
+                    <div key={conversation.conversation_id} className="chat-conversation-list-item">
+                    <button type="button" aria-current={selectedId === conversation.conversation_id ? "true" : undefined} onClick={() => selectConversation(conversation.conversation_id)} className={`chat-conversation-row flex min-w-0 flex-1 items-center gap-3 rounded-2xl p-3 text-left transition ${selectedId === conversation.conversation_id ? "bg-[#F0EEFF]" : "hover:bg-[#F7F6FD]"}`}>
                       <span className="relative shrink-0"><Avatar name={name} src={conversation.conversation_type === "direct" ? conversation.other_avatar_url ?? undefined : undefined} />{isActive && <span className="chat-presence-dot absolute bottom-0 right-0" aria-label="Active now" />}</span>
                       <span className="min-w-0 flex-1">
                         <span className="flex items-center justify-between gap-2">
@@ -2596,6 +2884,8 @@ export default function ChatterboxApp() {
                       </span>
                       {conversation.unread_count > 0 && <span className="rounded-full bg-[#36845B] px-2 py-0.5 text-[10px] font-bold text-white">{conversation.unread_count}</span>}
                     </button>
+                    <button type="button" className="chat-conversation-archive" aria-label={conversation.archived_at ? `Unarchive ${name}` : `Archive ${name}`} title={conversation.archived_at ? "Unarchive chat" : "Archive chat"} onClick={() => void toggleConversationArchive(conversation)}><ChatIcon name={conversation.archived_at ? "unarchive" : "archive"} size={17} /></button>
+                    </div>
                   );
                 })}
               </section>
@@ -2613,7 +2903,7 @@ export default function ChatterboxApp() {
                 {searchBusy && <p className="px-2 py-2 text-xs text-[#9690AF]">Searching…</p>}
                 {!followFeatureAvailable && <p className="chat-follow-unavailable" role="status">{followError || "Loading follow requests…"}</p>}
                 {!searchBusy && query.replace(/^@/, "").length >= 2 && visibleSearchResults.length === 0 && <p className="px-2 py-2 text-sm text-[#8A84A6]">No matching profiles yet.</p>}
-                <div className="space-y-1">
+                <div className="chat-people-grid">
                   {visibleSearchResults.map((person) => {
                     const alreadyContact = contacts.some((contact) => contact.user_id === person.id);
                     const isFollowing = followingUserIds.includes(person.id);
@@ -2719,8 +3009,16 @@ export default function ChatterboxApp() {
               <div className={`chat-wallpaper relative flex-1 space-y-3 overflow-y-auto px-4 py-6 sm:px-8 ${conversationControls.incognitoMode ? "chat-sensitive-surface" : ""}`} data-chat-background={chatAppearance.background}>
                 {messageLoading && visibleMessages.length === 0 && <p className="py-8 text-center text-sm text-[#8A84A6]">Loading messages…</p>}
                 {!messageLoading && visibleMessages.length === 0 && <div className="mx-auto mt-12 max-w-sm text-center"><span className="text-4xl">✦</span><h2 className="mt-4 text-lg font-bold">Say hello</h2><p className="mt-2 text-sm leading-6 text-[#8A84A6]">This is the beginning of your conversation.</p></div>}
-                {visibleMessages.map((message) => {
+                {visibleMessages.map((message, messageIndex) => {
                   const own = message.sender_id === user?.id;
+                  const previousMessage = visibleMessages[messageIndex - 1];
+                  const nextMessage = visibleMessages[messageIndex + 1];
+                  const followsSameSender = Boolean(previousMessage
+                    && previousMessage.sender_id === message.sender_id
+                    && Date.parse(message.created_at) - Date.parse(previousMessage.created_at) <= 5 * 60 * 1000);
+                  const precedesSameSender = Boolean(nextMessage
+                    && nextMessage.sender_id === message.sender_id
+                    && Date.parse(nextMessage.created_at) - Date.parse(message.created_at) <= 5 * 60 * 1000);
                   const canManage = own && !message.deleted_at && !message.event && (message.message_kind ?? "text") === "text" && now !== null && now - Date.parse(message.created_at) <= 15 * 60 * 1000;
                   const isEditing = editingMessageId === message.id;
                   const downloadHref = `/api/v1/conversations/${selectedId}/messages/${message.id}/download`;
@@ -2730,13 +3028,14 @@ export default function ChatterboxApp() {
                   const sharedContactId = typeof message.metadata?.contactId === "string" ? message.metadata.contactId : "";
                   const sharedContactName = typeof message.metadata?.contactName === "string" ? message.metadata.contactName : "Chatterbox contact";
                   const sharedContactTag = typeof message.metadata?.contactTag === "string" ? message.metadata.contactTag : "";
+                  const sharedContactPhone = typeof message.metadata?.phoneNumber === "string" ? message.metadata.phoneNumber : "";
                   const latitude = typeof message.metadata?.latitude === "number" ? message.metadata.latitude : null;
                   const longitude = typeof message.metadata?.longitude === "number" ? message.metadata.longitude : null;
                   const mapUrl = latitude !== null && longitude !== null
                     ? `https://www.google.com/maps/search/?api=1&query=${latitude},${longitude}`
                     : null;
                   return (
-                    <div key={message.id} className={`flex ${own ? "justify-end" : "justify-start"}`}>
+                    <div key={message.id} className={`chat-message-row flex ${own ? "chat-message-row-own justify-end" : "chat-message-row-incoming justify-start"} ${followsSameSender ? "is-grouped-top" : ""} ${precedesSameSender ? "is-grouped-bottom" : ""}`}>
                       <div className="max-w-[85%] sm:max-w-[70%]">
                         <div className={`chat-bubble rounded-2xl px-4 py-3 ${own ? "chat-bubble-own rounded-br-md" : "chat-bubble-incoming rounded-bl-md"}`}>
                           {message.replyTo && !isEditing && (
@@ -2774,9 +3073,10 @@ export default function ChatterboxApp() {
                           ) : !isEditing && message.message_kind === "contact" ? (
                             message.deleted_at ? <MessageText text="Message deleted" emojis={customEmojis} /> : (
                               <div className="min-w-56 rounded-xl border border-current/10 bg-black/10 px-3 py-3">
-                                <p className="text-[10px] font-bold uppercase tracking-[0.14em] opacity-70">Chatterbox contact</p>
+                                <p className="text-[10px] font-bold uppercase tracking-[0.14em] opacity-70">{sharedContactPhone ? "Mobile contact" : "Chatterbox contact"}</p>
                                 <p className="mt-1 font-semibold">{sharedContactName}</p>
                                 {sharedContactTag && <p className="mt-0.5 text-xs opacity-75">@{sharedContactTag}</p>}
+                                {sharedContactPhone && <a href={`tel:${sharedContactPhone.replace(/[^+\d]/g, "")}`} className="mt-2 block text-sm font-semibold text-[#bde8d2] underline-offset-4 hover:underline">{sharedContactPhone}</a>}
                                 {sharedContactId && sharedContactTag && <button type="button" onClick={() => setProfileDetailsUserId(sharedContactId)} className="mt-3 rounded-lg bg-white/15 px-3 py-2 text-xs font-bold hover:bg-white/25">View profile</button>}
                               </div>
                             )
@@ -2796,7 +3096,12 @@ export default function ChatterboxApp() {
                           ) : !isEditing && message.message_kind === "sticker" ? (
                             message.deleted_at ? <MessageText text="Message deleted" emojis={customEmojis} /> : (
                               <div className="flex min-h-20 min-w-20 items-center justify-center p-1" aria-label="Sticker">
-                                {stickerCustom ? <EmojiImage src={stickerCustom.image_url} size="h-20 w-20" /> : <span className="text-6xl leading-none">{stickerEmoji || "✨"}</span>}
+                                {message.attachment_url && isPreviewableImage(message.attachment_mime_type) ? (
+                                  // eslint-disable-next-line @next/next/no-img-element -- In-chat sticker media uses short-lived signed storage URLs.
+                                  <img src={message.attachment_url} alt="Sticker" className="max-h-56 max-w-56 rounded-xl object-contain" />
+                                ) : message.attachment_url && isPreviewableVideo(message.attachment_mime_type) ? (
+                                  <video src={message.attachment_url} autoPlay loop muted playsInline aria-label="Animated sticker" className="max-h-56 max-w-56 rounded-xl object-contain" />
+                                ) : stickerCustom ? <EmojiImage src={stickerCustom.image_url} size="h-20 w-20" /> : <span className="text-6xl leading-none">{stickerEmoji || "✨"}</span>}
                               </div>
                             )
                           ) : !isEditing && message.message_kind === "location" ? (
@@ -2809,7 +3114,9 @@ export default function ChatterboxApp() {
                               {(!message.attachment_path || message.body !== "Shared a file") && <MessageText text={message.deleted_at ? "Message deleted" : message.body} emojis={customEmojis} />}
                               {message.attachment_path && !message.deleted_at && (
                                 <div className={message.body !== "Shared a file" ? "mt-2" : ""}>
-                                  {message.attachment_url && isPreviewableImage(message.attachment_mime_type) ? (
+                                  {message.attachment_url && message.attachment_mime_type?.startsWith("audio/") ? (
+                                    <audio src={message.attachment_url} controls preload="metadata" aria-label="Voice note" className="max-w-full" />
+                                  ) : message.attachment_url && isPreviewableImage(message.attachment_mime_type) ? (
                                     // eslint-disable-next-line @next/next/no-img-element -- File previews use short-lived authenticated Supabase URLs.
                                     <img src={message.attachment_url} alt={message.attachment_name ?? "Shared image"} className="max-h-72 max-w-full rounded-xl object-contain" />
                                   ) : message.attachment_url && isPreviewableVideo(message.attachment_mime_type) ? (
@@ -2829,7 +3136,13 @@ export default function ChatterboxApp() {
                           <div className={`chat-message-meta mt-1 flex items-center justify-end gap-2 text-[10px] ${own ? "text-white/70" : "text-[#9690AF]"}`}>
                             {message.edited_at && !message.deleted_at && <span>Edited</span>}
                             <time>{new Date(message.created_at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}</time>
-                            {own && selectedConversation.conversation_type === "direct" && <span>{message.deliveryStatus === "read" ? "Read" : message.deliveryStatus === "delivered" ? "Delivered" : "Sent"}</span>}
+                            {own && selectedConversation.conversation_type === "direct" && (
+                              <span
+                                className={`chat-delivery-status ${message.deliveryStatus === "read" ? "is-read" : (message.deliveryStatus === "delivered" || message.deliveryStatus === "received") ? "is-delivered" : "is-sent"}`}
+                                title={message.deliveryStatus === "read" ? "Read" : (message.deliveryStatus === "delivered" || message.deliveryStatus === "received") ? "Delivered" : "Sent"}
+                                aria-label={`Message ${message.deliveryStatus === "read" ? "read" : (message.deliveryStatus === "delivered" || message.deliveryStatus === "received") ? "delivered" : "sent"}`}
+                              >{message.deliveryStatus === "read" || message.deliveryStatus === "delivered" || message.deliveryStatus === "received" ? "✓✓" : "✓"}</span>
+                            )}
                           </div>
                         </div>
                         <div className={`chat-message-tools mt-1 flex flex-wrap items-center gap-1 ${own ? "justify-end" : "justify-start"}`}>
@@ -2923,19 +3236,23 @@ export default function ChatterboxApp() {
                     <button type="button" onClick={() => setReplyTargetId("")} aria-label="Cancel reply" className="rounded-md px-2 py-1 text-sm text-[#746E92] hover:bg-white">×</button>
                   </div>
                 )}
-                {attachmentFile && <div className="mb-3 flex items-center gap-3 rounded-xl bg-[#F7F6FD] px-3 py-2 text-sm"><span>📎</span><span className="min-w-0 flex-1 truncate">{attachmentFile.name} · {(attachmentFile.size / 1024 / 1024).toFixed(1)} MB</span><button type="button" onClick={() => { setAttachmentFile(null); if (attachmentInputRef.current) attachmentInputRef.current.value = ""; }} className="rounded-lg px-2 py-1 text-[#746E92] hover:bg-white" aria-label="Remove attached file">×</button></div>}
-                <div className="mb-2 flex flex-wrap items-center gap-2">
-                  <label className="chat-tool-button cursor-pointer rounded-lg px-3 py-1.5 text-xs font-semibold text-[#5143C9] hover:bg-[#F0EEFF]">📎 Attach file<input ref={attachmentInputRef} type="file" accept={viewOnceMode ? "image/jpeg,image/png,image/webp,image/gif,image/avif,video/mp4,video/webm" : undefined} className="sr-only" onChange={(event) => chooseAttachment(event.target.files?.[0])} /></label>
-                  <button type="button" onClick={() => { setEventError(""); setEventStartsAt(localDateTime(Date.now() + 24 * 60 * 60 * 1000)); setEventDialogOpen(true); }} className="chat-tool-button rounded-lg px-3 py-1.5 text-xs font-semibold text-[#5143C9] hover:bg-[#F0EEFF]">📅 Create event</button>
-                  <button type="button" onClick={() => setEmojiPickerTarget({ kind: "compose" })} className="chat-tool-button rounded-lg px-3 py-1.5 text-xs font-semibold text-[#5143C9] hover:bg-[#F0EEFF]">☺ Emojis</button>
-                  <button type="button" disabled={busy} onClick={() => setEmojiPickerTarget({ kind: "sticker" })} className="chat-tool-button rounded-lg px-3 py-1.5 text-xs font-semibold text-[#5143C9] hover:bg-[#F0EEFF] disabled:opacity-50">✨ Stickers</button>
-                  <button type="button" disabled={busy} onClick={shareLocation} className="chat-tool-button rounded-lg px-3 py-1.5 text-xs font-semibold text-[#5143C9] hover:bg-[#F0EEFF] disabled:opacity-50">📍 Share location</button>
-                  <button type="button" disabled={busy || contacts.length === 0} onClick={() => setShareContactOpen(true)} className="chat-tool-button rounded-lg px-3 py-1.5 text-xs font-semibold text-[#5143C9] hover:bg-[#F0EEFF] disabled:opacity-50">👤 Share contact</button>
-                  <button type="button" disabled={busy} aria-pressed={viewOnceMode} onClick={() => setViewOnceMode((current) => !current)} className={`chat-tool-button rounded-lg px-3 py-1.5 text-xs font-semibold disabled:opacity-50 ${viewOnceMode ? "bg-[#2c7358] text-white" : "text-[#5143C9] hover:bg-[#F0EEFF]"}`}>◉ {viewOnceMode ? "View once on" : "View once"}</button>
-                  <span className="ml-auto text-[10px] text-[#A19BB8]">Photos, videos and files · max 10 MB</span>
-                </div>
+                {attachmentFile && <div className="chat-attachment-pending mb-3 flex items-center gap-3 rounded-xl px-3 py-2 text-sm"><span className="chat-attachment-pending-icon"><ChatIcon name={attachmentFile.type.startsWith("audio/") ? "mic" : "feed"} size={17} /></span><span className="min-w-0 flex-1 truncate">{attachmentFile.type.startsWith("audio/") ? "Voice note ready" : attachmentFile.name} · {(attachmentFile.size / 1024 / 1024).toFixed(1)} MB</span><button type="button" onClick={() => { setAttachmentFile(null); if (attachmentInputRef.current) attachmentInputRef.current.value = ""; }} className="rounded-lg px-2 py-1 text-[#aab5b2] hover:bg-white/10" aria-label="Remove attached file">×</button></div>}
+                {attachmentFile?.type.startsWith("audio/") && audioAttachmentUrl && <audio src={audioAttachmentUrl} controls aria-label="Preview voice note before sending" className="chat-audio-preview mb-3" />}
+                {recordingVoice && <div className="chat-recording-indicator" role="status"><span className="chat-recording-dot" /> Recording voice note · {Math.floor(voiceRecordingSeconds / 60).toString().padStart(2, "0")}:{(voiceRecordingSeconds % 60).toString().padStart(2, "0")}<button type="button" onClick={stopVoiceRecording}>Stop and attach</button></div>}
+                {composerToolsOpen && <div className="chat-composer-tools" role="group" aria-label="More chat actions">
+                  <label className="chat-tool-button cursor-pointer"><ChatIcon name="feed" size={16} /> Attach file<input ref={attachmentInputRef} type="file" accept={viewOnceMode ? "image/jpeg,image/png,image/webp,image/gif,image/avif,video/mp4,video/webm" : undefined} className="sr-only" onChange={(event) => chooseAttachment(event.target.files?.[0])} /></label>
+                  <button type="button" onClick={() => { setEmojiPickerTarget({ kind: "compose" }); setComposerToolsOpen(false); }} className="chat-tool-button"><ChatIcon name="status" size={16} /> Emojis</button>
+                  <button type="button" onClick={() => { setEventError(""); setEventStartsAt(localDateTime(Date.now() + 24 * 60 * 60 * 1000)); setEventDialogOpen(true); setComposerToolsOpen(false); }} className="chat-tool-button"><ChatIcon name="feed" size={16} /> Create event</button>
+                  <button type="button" onClick={() => { setEmojiPickerTarget({ kind: "sticker" }); setComposerToolsOpen(false); }} disabled={busy} className="chat-tool-button"><ChatIcon name="status" size={16} /> Stickers</button>
+                  <button type="button" onClick={() => stickerFileInputRef.current?.click()} disabled={busy} className="chat-tool-button"><ChatIcon name="feed" size={16} /> Make a sticker</button>
+                  <input ref={stickerFileInputRef} type="file" accept="image/jpeg,image/png,image/webp,image/gif,video/mp4,video/webm" className="sr-only" onChange={(event) => { void prepareStickerFile(event.target.files?.[0]); event.currentTarget.value = ""; }} />
+                  <button type="button" disabled={busy} onClick={() => { shareLocation(); setComposerToolsOpen(false); }} className="chat-tool-button"><ChatIcon name="status" size={16} /> Share location</button>
+                  <button type="button" disabled={busy} onClick={() => { setError(""); setShareContactOpen(true); setComposerToolsOpen(false); }} className="chat-tool-button"><ChatIcon name="people" size={16} /> Share a contact</button>
+                  <button type="button" disabled={busy} aria-pressed={viewOnceMode} onClick={() => { setViewOnceMode((current) => !current); setComposerToolsOpen(false); }} className={`chat-tool-button ${viewOnceMode ? "is-selected" : ""}`}><ChatIcon name="status" size={16} /> {viewOnceMode ? "View once on" : "View once"}</button>
+                </div>}
                 {viewOnceMode && <p className="mb-2 text-xs text-[#72caa5]" role="status">The next text, image, or video can be opened once and expires after 7 days.</p>}
                 <div className="chat-input-wrap flex items-end gap-3 rounded-2xl border border-[#E5E1F4] bg-[#FCFBFF] p-2 focus-within:border-[#A59DED]">
+                  <button type="button" onClick={() => setComposerToolsOpen((open) => !open)} aria-label={composerToolsOpen ? "Close chat actions" : "More chat actions"} aria-expanded={composerToolsOpen} className="chat-compose-more"><ChatIcon name={composerToolsOpen ? "close" : "plus"} size={20} /></button>
                   <textarea rows={1} maxLength={4000} value={draft} onChange={(event) => {
                     const nextDraft = event.target.value;
                     setDraft(nextDraft);
@@ -2950,11 +3267,16 @@ export default function ChatterboxApp() {
                   }} onBlur={() => {
                     if (selectedId) void api(`/api/v1/conversations/${selectedId}/typing`, { method: "POST", body: JSON.stringify({ typing: false }) }).catch(() => undefined);
                   }} placeholder="Write a message…" aria-label="Write a message" className="chat-input max-h-32 min-h-11 flex-1 resize-y bg-transparent px-3 py-3 text-sm outline-none" />
+                  <button type="button" disabled={busy || viewOnceMode} onClick={() => recordingVoice ? stopVoiceRecording() : void startVoiceRecording()} aria-label={recordingVoice ? "Stop voice note recording" : "Record a voice note"} title={viewOnceMode ? "Voice notes are not available in view-once mode" : "Record a voice note"} className={`chat-voice-button ${recordingVoice ? "is-recording" : ""}`}><ChatIcon name="mic" size={18} /></button>
                   <button type="submit" disabled={busy || (!draft.trim() && !attachmentFile)} aria-label="Send message" title="Send message" className="chat-send-button mb-0.5 flex items-center justify-center text-sm font-semibold text-white transition disabled:cursor-not-allowed disabled:opacity-40"><ChatIcon name="send" size={19} /></button>
                 </div>
                 <p className="mt-2 text-right text-[10px] text-[#A19BB8]">{viewOnceMode ? "View-once content is removed after each recipient opens it." : "Messages are saved to your Chatterbox conversation."}</p>
               </form>
             </>
+          ) : panel === "kyle" ? (
+            <KyleHub key={panel} />
+          ) : panel === "channels" ? (
+            <ChannelsHub key={panel} currentUserId={user?.id ?? ""} />
           ) : panel === "feed" || panel === "profile" || panel === "calls" ? (
             <SocialHub
               key={panel}
@@ -2962,8 +3284,7 @@ export default function ChatterboxApp() {
               currentUserId={user?.id ?? ""}
               profile={profile}
               onEditProfile={() => { setProfileError(""); setProfileDialogOpen(true); }}
-              onNavigate={(nextPanel) => { setSelectedId(""); setPanel(nextPanel); }}
-              onOpenChats={() => { setSelectedId(""); setPanel("chats"); }}
+              onSignOut={() => void signOut()}
             />
           ) : (
             <div className="flex flex-1 flex-col items-center justify-center px-6 py-16 text-center">
@@ -2973,7 +3294,6 @@ export default function ChatterboxApp() {
               <button type="button" onClick={() => setPanel("people")} className="mt-6 rounded-xl bg-[#5B4BDB] px-5 py-3 text-sm font-semibold text-white transition hover:bg-[#4939C9]">Find people</button>
             </div>
           )}
-          {user && <CallManager currentUserId={user.id} conversations={conversations} selectedConversation={selectedConversation} />}
           {conversationControls.incognitoMode && <SensitiveWatermark label={watermarkLabel} />}
           {sensitiveScreen && sensitiveScreenObscured && (
             <div className="chat-sensitive-cover" role="status">
@@ -2982,15 +3302,44 @@ export default function ChatterboxApp() {
             </div>
           )}
         </section>
+        {user && <CallManager currentUserId={user.id} conversations={conversations} selectedConversation={selectedConversation} />}
       </div>
 
       {shareContactOpen && (
         <div className="fixed inset-0 z-[75] flex items-center justify-center bg-black/60 p-4" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setShareContactOpen(false); }}>
           <section role="dialog" aria-modal="true" aria-labelledby="share-contact-title" className="max-h-[min(82vh,640px)] w-full max-w-md overflow-hidden rounded-3xl border border-[#303a3c] bg-[#171e20] text-white shadow-2xl">
-            <header className="flex items-center justify-between border-b border-[#303a3c] px-5 py-4"><div><p className="text-[10px] font-bold uppercase tracking-[0.16em] text-[#a99fff]">Share in chat</p><h2 id="share-contact-title" className="mt-1 text-lg font-bold">Choose a contact</h2></div><button type="button" onClick={() => setShareContactOpen(false)} aria-label="Close contact picker" className="rounded-lg px-3 py-2 text-lg text-[#bbc4c2] hover:bg-white/5">×</button></header>
-            <div className="max-h-[60vh] overflow-y-auto p-3">
-              {contacts.map((contact) => <button key={contact.user_id} type="button" disabled={busy} onClick={() => void shareContact(contact)} className="flex w-full items-center gap-3 rounded-xl px-3 py-3 text-left hover:bg-white/5 disabled:opacity-50"><Avatar name={contact.display_name} src={contact.avatar_url ?? undefined} size="sm" /><span className="min-w-0 flex-1"><span className="block truncate text-sm font-semibold">{contact.display_name}</span><span className="block truncate text-xs text-[#9aa5a2]">@{contact.chatter_tag}</span></span><span className="text-xs font-semibold text-[#bbb2ff]">{busy ? "Sharing…" : "Share"}</span></button>)}
-              {contacts.length === 0 && <p className="px-3 py-6 text-center text-sm text-[#9aa5a2]">Add a contact before sharing one in chat.</p>}
+            <header className="flex items-center justify-between border-b border-[#303a3c] px-5 py-4"><div><p className="text-[10px] font-bold uppercase tracking-[0.16em] text-[#a99fff]">Share in chat</p><h2 id="share-contact-title" className="mt-1 text-lg font-bold">Share a phone contact</h2></div><button type="button" onClick={() => setShareContactOpen(false)} aria-label="Close contact picker" className="rounded-lg px-3 py-2 text-lg text-[#bbc4c2] hover:bg-white/5">×</button></header>
+            <div className="max-h-[60vh] space-y-4 overflow-y-auto p-5">
+              <p className="text-xs leading-5 text-[#9aa5a2]">Choose a contact from your phone or enter their details. Only the name and number you select will be shared in this chat.</p>
+              <button type="button" onClick={() => void pickPhoneContact()} disabled={busy} className="flex min-h-12 w-full items-center justify-center gap-2 rounded-xl border border-[#43504b] bg-[#202a26] px-4 text-sm font-semibold text-[#dce9e1] hover:bg-[#26342e] disabled:opacity-50"><ChatIcon name="people" size={18} className="text-[#9be3c1]" /> Choose from phone contacts</button>
+              <div className="grid gap-3 sm:grid-cols-2">
+                <label className="text-xs font-semibold text-[#c3ceca]">Name<input value={phoneContactName} onChange={(event) => setPhoneContactName(event.target.value)} maxLength={120} autoComplete="name" placeholder="Contact name" className="mt-1.5 w-full rounded-xl border border-[#394345] bg-[#111817] px-3 py-3 text-sm font-normal text-white outline-none focus:border-[#8e7df0]" /></label>
+                <label className="text-xs font-semibold text-[#c3ceca]">Mobile number<input value={phoneContactNumber} onChange={(event) => setPhoneContactNumber(event.target.value)} maxLength={40} type="tel" autoComplete="tel" placeholder="+260 …" className="mt-1.5 w-full rounded-xl border border-[#394345] bg-[#111817] px-3 py-3 text-sm font-normal text-white outline-none focus:border-[#8e7df0]" /></label>
+              </div>
+              {error && <p role="alert" className="rounded-xl border border-rose-900/60 bg-rose-950/30 px-3 py-2 text-xs text-rose-200">{error}</p>}
+              <button type="button" onClick={() => void sharePhoneContact()} disabled={busy || !phoneContactName.trim() || !phoneContactNumber.trim()} className="w-full rounded-xl bg-[#6554df] px-4 py-3 text-sm font-bold text-white disabled:opacity-45">{busy ? "Sharing…" : "Share number"}</button>
+              {contacts.length > 0 && <details className="rounded-xl border border-[#303a3c] px-3 py-2.5"><summary className="cursor-pointer text-xs font-semibold text-[#cbd4d1]">Or share a Chatterbox contact</summary><div className="mt-2 max-h-40 overflow-y-auto">
+                {contacts.map((contact) => <button key={contact.user_id} type="button" disabled={busy} onClick={() => void shareContact(contact)} className="flex w-full items-center gap-3 rounded-xl px-2 py-2.5 text-left hover:bg-white/5 disabled:opacity-50"><Avatar name={contact.display_name} src={contact.avatar_url ?? undefined} size="sm" /><span className="min-w-0 flex-1"><span className="block truncate text-sm font-semibold">{contact.display_name}</span><span className="block truncate text-xs text-[#9aa5a2]">@{contact.chatter_tag}</span></span><span className="text-xs font-semibold text-[#bbb2ff]">Share</span></button>)}
+              </div></details>}
+            </div>
+          </section>
+        </div>
+      )}
+
+      {stickerMediaOpen && stickerMediaFile && stickerMediaUrl && (
+        <div className="fixed inset-0 z-[76] flex items-center justify-center bg-black/70 p-4" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) { setStickerMediaOpen(false); setStickerMediaFile(null); setStickerMediaUrl(""); } }}>
+          <section role="dialog" aria-modal="true" aria-labelledby="sticker-maker-title" className="w-full max-w-md overflow-hidden rounded-3xl border border-[#303a3c] bg-[#171e20] text-white shadow-2xl">
+            <header className="flex items-center justify-between border-b border-[#303a3c] px-5 py-4"><div><p className="text-[10px] font-bold uppercase tracking-[0.16em] text-[#9be3c1]">Sticker maker</p><h2 id="sticker-maker-title" className="mt-1 text-lg font-bold">Preview your sticker</h2></div><button type="button" onClick={() => { setStickerMediaOpen(false); setStickerMediaFile(null); setStickerMediaUrl(""); }} aria-label="Close sticker maker" className="rounded-lg px-3 py-2 text-lg text-[#bbc4c2] hover:bg-white/5">×</button></header>
+            <div className="p-5">
+              <div className="flex min-h-56 items-center justify-center rounded-2xl bg-[#101617] p-4">
+                {stickerMediaFile.type.startsWith("video/") ? <video src={stickerMediaUrl} autoPlay loop muted playsInline className="max-h-72 max-w-full rounded-xl object-contain" /> : (
+                  // eslint-disable-next-line @next/next/no-img-element -- Sticker previews are local object URLs.
+                  <img src={stickerMediaUrl} alt="Sticker preview" className="max-h-72 max-w-full rounded-xl object-contain" />
+                )}
+              </div>
+              <p className="mt-4 text-xs leading-5 text-[#9aa5a2]">Images send as still stickers. Videos up to 10 seconds loop as animated stickers in chat.</p>
+              {error && <p role="alert" className="mt-3 rounded-xl border border-rose-900/60 bg-rose-950/30 px-3 py-2 text-xs text-rose-200">{error}</p>}
+              <div className="mt-5 flex gap-3"><button type="button" onClick={() => { setStickerMediaOpen(false); setStickerMediaFile(null); setStickerMediaUrl(""); }} className="flex-1 rounded-xl border border-[#394345] px-4 py-3 text-sm font-semibold text-[#dce5e2]">Cancel</button><button type="button" onClick={() => void sendStickerMedia()} disabled={busy} className="flex-1 rounded-xl bg-[#6554df] px-4 py-3 text-sm font-bold text-white disabled:opacity-50">{busy ? "Sending…" : "Send sticker"}</button></div>
             </div>
           </section>
         </div>
@@ -3287,7 +3636,7 @@ export default function ChatterboxApp() {
           onSaveBehavior={saveConversationBehavior}
           onSetMuted={setConversationMuted}
           onClearChat={clearConversationChat}
-          onDeleteChat={deleteConversationChat}
+          onDeleteChat={archiveConversationChat}
         />
       )}
       {profileDetailsUserId && selectedConversation && (isViewingConversationContact || sharedContactProfileMessage) && (

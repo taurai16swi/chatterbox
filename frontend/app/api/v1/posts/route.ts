@@ -13,8 +13,10 @@ export async function GET(request: Request) {
   const profileId = url.searchParams.get("profileId");
   const postId = url.searchParams.get("post");
   const savedOnly = url.searchParams.get("saved") === "true";
+  const archivedOnly = url.searchParams.get("archived") === "true";
   if (profileId && !isUuid(profileId)) return NextResponse.json({ error: "INVALID_INPUT", message: "That profile is invalid." }, { status: 400 });
   if (postId && !isUuid(postId)) return NextResponse.json({ error: "INVALID_INPUT", message: "That post is invalid." }, { status: 400 });
+  if (archivedOnly && profileId !== auth.context.user.id) return NextResponse.json({ error: "FORBIDDEN", message: "Archived posts are private to their owner." }, { status: 403 });
 
   let savedIds: string[] | null = null;
   if (savedOnly) {
@@ -26,8 +28,9 @@ export async function GET(request: Request) {
   }
 
   let query = auth.context.supabase.from("posts")
-    .select("id,user_id,post_type,caption,media_path,media_mime_type,media_size,article_title,article_body,article_links,audience,hide_like_count,created_at")
+    .select("id,user_id,post_type,caption,media_path,media_mime_type,media_size,article_title,article_body,article_links,audience,hide_like_count,archived_at,created_at")
     .order("created_at", { ascending: false }).limit(100);
+  query = archivedOnly ? query.not("archived_at", "is", null) : query.is("archived_at", null);
   if (profileId) query = query.eq("user_id", profileId);
   if (postId) query = query.eq("id", postId);
   if (savedIds) query = query.in("id", savedIds);
@@ -38,13 +41,15 @@ export async function GET(request: Request) {
 
   const postIds = posts.map((post) => post.id);
   const authorIds = Array.from(new Set(posts.map((post) => post.user_id)));
-  const [authorResult, likeResult, savedResult, commentResult] = await Promise.all([
+  const [authorResult, likeResult, savedResult, commentResult, viewResult] = await Promise.all([
     auth.context.supabase.rpc("list_visible_post_authors", { requested_post_ids: postIds }),
     auth.context.supabase.from("post_likes").select("post_id,user_id").in("post_id", postIds),
     auth.context.supabase.from("saved_posts").select("post_id").eq("user_id", auth.context.user.id).in("post_id", postIds),
     auth.context.supabase.rpc("list_visible_post_comment_counts", { requested_post_ids: postIds }),
+    auth.context.supabase.rpc("list_visible_reel_view_counts", { requested_post_ids: postIds }),
   ]);
   if (authorResult.error || likeResult.error || savedResult.error || commentResult.error) return databaseErrorResponse("We could not load post activity.");
+  if (viewResult.error) console.warn("Reel view counts are unavailable until the reel views migration is applied.");
   const authorRows = (authorResult.data ?? []).filter((author) => authorIds.includes(author.user_id));
   const authorsWithPhotos = await addProfilePhotoUrls(auth.context.supabase, authorRows);
   const authorById = new Map(authorsWithPhotos.map((author) => [author.user_id, author]));
@@ -52,6 +57,7 @@ export async function GET(request: Request) {
   for (const like of likeResult.data ?? []) likesByPost.set(like.post_id, [...(likesByPost.get(like.post_id) ?? []), like]);
   const savedSet = new Set((savedResult.data ?? []).map((item) => item.post_id));
   const commentsByPost = new Map((commentResult.data ?? []).map((item) => [item.post_id, Number(item.comment_count)]));
+  const viewsByPost = new Map((viewResult.data ?? []).map((item) => [item.post_id, Number(item.view_count)]));
   const enriched = await Promise.all(posts.map(async (post) => {
     const { data: signed } = post.media_path
       ? await auth.context!.supabase.storage.from("user-posts").createSignedUrl(post.media_path, 60 * 60)
@@ -62,6 +68,7 @@ export async function GET(request: Request) {
       author: authorById.get(post.user_id) ?? null,
       media_url: signed?.signedUrl ?? null,
       comment_count: commentsByPost.get(post.id) ?? 0,
+      view_count: viewsByPost.get(post.id) ?? 0,
       like_count: post.hide_like_count && post.user_id !== auth.context!.user.id ? null : likes.length,
       liked_by_me: likes.some((like) => like.user_id === auth.context!.user.id),
       saved_by_me: savedSet.has(post.id),

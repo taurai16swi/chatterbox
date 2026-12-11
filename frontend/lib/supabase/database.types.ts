@@ -156,7 +156,30 @@ export type PostRow = {
   article_links: string[];
   audience: "everyone" | "selected";
   hide_like_count: boolean;
+  archived_at: string | null;
   created_at: string;
+};
+
+export type ChannelRow = {
+  id: string;
+  owner_id: string;
+  name: string;
+  slug: string;
+  description: string;
+  avatar_path: string | null;
+  banner_path: string | null;
+  created_at: string;
+  updated_at: string;
+};
+
+export type ChannelPostRow = {
+  id: string;
+  channel_id: string;
+  author_id: string;
+  body: string;
+  image_paths: string[];
+  created_at: string;
+  updated_at: string;
 };
 
 export type PostCommentRow = {
@@ -217,6 +240,40 @@ export type UserNotificationRow = {
   read_at: string | null;
 };
 
+export type KylePreferenceRow = {
+  user_id: string;
+  ai_data_consent_at: string | null;
+  memory_enabled: boolean;
+  memory_notes: string;
+  created_at: string;
+  updated_at: string;
+};
+
+export type KyleConversationRow = {
+  id: string;
+  user_id: string;
+  title: string;
+  created_at: string;
+  updated_at: string;
+};
+
+export type KyleMessageRow = {
+  id: string;
+  conversation_id: string;
+  user_id: string;
+  role: "user" | "assistant";
+  content: string;
+  created_at: string;
+  reply_to_message_id: string | null;
+};
+
+export type KyleDailyUsageRow = {
+  user_id: string;
+  usage_date: string;
+  request_count: number;
+  updated_at: string;
+};
+
 type Table<Row, Insert, Update> = {
   Row: Row;
   Insert: Insert;
@@ -227,16 +284,43 @@ type Table<Row, Insert, Update> = {
 export type Database = {
   public: {
     Tables: {
+      kyle_preferences: Table<
+        KylePreferenceRow,
+        Omit<KylePreferenceRow, "created_at" | "updated_at"> & Partial<Pick<KylePreferenceRow, "created_at" | "updated_at">>,
+        Partial<Pick<KylePreferenceRow, "ai_data_consent_at" | "memory_enabled" | "memory_notes" | "updated_at">>
+      >;
+      kyle_conversations: Table<
+        KyleConversationRow,
+        Omit<KyleConversationRow, "id" | "created_at" | "updated_at"> & Partial<Pick<KyleConversationRow, "id" | "created_at" | "updated_at">>,
+        Partial<Pick<KyleConversationRow, "title" | "updated_at">>
+      >;
+      kyle_messages: Table<
+        KyleMessageRow,
+        Omit<KyleMessageRow, "id" | "created_at" | "reply_to_message_id"> & Partial<Pick<KyleMessageRow, "id" | "created_at" | "reply_to_message_id">>,
+        Partial<Pick<KyleMessageRow, "content" | "reply_to_message_id">>
+      >;
+      kyle_daily_usage: Table<KyleDailyUsageRow, never, never>;
       profiles: Table<
         ProfileRow,
         Partial<ProfileRow> & { id: string },
         Partial<ProfileRow>
       >;
       posts: Table<PostRow,
-        Omit<PostRow, "created_at" | "user_id" | "media_path" | "media_mime_type" | "media_size" | "article_title" | "article_body" | "article_links">
-          & Partial<Pick<PostRow, "user_id" | "media_path" | "media_mime_type" | "media_size" | "article_title" | "article_body" | "article_links">>
+        Omit<PostRow, "created_at" | "user_id" | "media_path" | "media_mime_type" | "media_size" | "article_title" | "article_body" | "article_links" | "archived_at">
+          & Partial<Pick<PostRow, "user_id" | "media_path" | "media_mime_type" | "media_size" | "article_title" | "article_body" | "article_links" | "archived_at">>
           & { created_at?: string },
-        Partial<Pick<PostRow, "caption" | "hide_like_count" | "media_path" | "media_mime_type" | "media_size" | "article_title" | "article_body" | "article_links">>>;
+        Partial<Pick<PostRow, "caption" | "hide_like_count" | "media_path" | "media_mime_type" | "media_size" | "article_title" | "article_body" | "article_links" | "archived_at">>>;
+      channels: Table<ChannelRow,
+        Omit<ChannelRow, "id" | "created_at" | "updated_at"> & Partial<Pick<ChannelRow, "id" | "created_at" | "updated_at">>,
+        Partial<Pick<ChannelRow, "name" | "description" | "avatar_path" | "banner_path" | "updated_at">>>;
+      channel_followers: Table<
+        { channel_id: string; user_id: string; created_at: string },
+        { channel_id: string; user_id: string; created_at?: string },
+        never
+      >;
+      channel_posts: Table<ChannelPostRow,
+        Omit<ChannelPostRow, "id" | "created_at" | "updated_at"> & Partial<Pick<ChannelPostRow, "id" | "created_at" | "updated_at">>,
+        Partial<Pick<ChannelPostRow, "body" | "image_paths" | "updated_at">>>;
       post_comments: Table<PostCommentRow, Omit<PostCommentRow, "id" | "created_at"> & { id?: string; created_at?: string }, never>;
       post_audience: Table<{ post_id: string; user_id: string; created_at: string }, { post_id: string; user_id: string }, Record<string, never>>;
       post_likes: Table<{ post_id: string; user_id: string; created_at: string }, { post_id: string; user_id: string }, Record<string, never>>;
@@ -478,6 +562,12 @@ export type Database = {
     };
     Views: Record<string, never>;
     Functions: {
+      record_reel_view: { Args: { target_post_id: string }; Returns: boolean };
+      list_visible_reel_view_counts: { Args: { requested_post_ids: string[] }; Returns: Array<{ post_id: string; view_count: number }> };
+      consume_kyle_daily_request: {
+        Args: Record<string, never>;
+        Returns: boolean;
+      };
       search_profiles: {
         Args: { search_prefix: string; result_limit?: number };
         Returns: Array<{

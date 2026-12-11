@@ -22,7 +22,7 @@ async function withAttachmentUrl(
   },
 ) {
   if (!message.attachment_path || message.deleted_at) return null;
-  const isInlineMedia = /^image\/(jpeg|png|webp|gif|avif)$|^video\/(mp4|webm)$/.test(
+  const isInlineMedia = /^image\/(jpeg|png|webp|gif|avif)$|^video\/(mp4|webm)$|^audio\//.test(
     message.attachment_mime_type ?? "",
   );
   const { data, error } = await supabase.storage
@@ -367,10 +367,14 @@ export async function POST(
     : {};
   let metadata: Json = {};
   if (messageKind === "sticker") {
-    if (hasAttachment || (typeof metadataInput.emoji !== "string" && typeof metadataInput.customEmojiId !== "string")) {
+    if (hasAttachment) {
+      if (!validAttachment || !/^image\/(jpeg|png|webp|gif)$|^video\/(mp4|webm)$/.test(attachmentType)) {
+        return NextResponse.json({ error: "INVALID_INPUT", message: "Choose an image or a short video sticker." }, { status: 400 });
+      }
+      metadata = { stickerMedia: true };
+    } else if (typeof metadataInput.emoji !== "string" && typeof metadataInput.customEmojiId !== "string") {
       return NextResponse.json({ error: "INVALID_INPUT", message: "Choose one sticker to send." }, { status: 400 });
-    }
-    if (typeof metadataInput.customEmojiId === "string") {
+    } else if (typeof metadataInput.customEmojiId === "string") {
       if (!isUuid(metadataInput.customEmojiId)) {
         return NextResponse.json({ error: "INVALID_INPUT", message: "That sticker is unavailable." }, { status: 400 });
       }
@@ -398,19 +402,33 @@ export async function POST(
     metadata = { latitude, longitude };
   } else if (messageKind === "contact") {
     const contactId = typeof metadataInput.contactId === "string" ? metadataInput.contactId : "";
-    if (hasAttachment || text || !isUuid(contactId) || contactId === auth.context.user.id) {
+    if (hasAttachment || text) {
       return NextResponse.json({ error: "INVALID_INPUT", message: "Choose a contact to share." }, { status: 400 });
     }
-    const { data: contact, error: contactError } = await auth.context.supabase.from("contacts")
-      .select("user_a_id,user_b_id")
-      .eq("user_a_id", auth.context.user.id < contactId ? auth.context.user.id : contactId)
-      .eq("user_b_id", auth.context.user.id < contactId ? contactId : auth.context.user.id)
-      .maybeSingle();
-    if (contactError || !contact) return NextResponse.json({ error: "INVALID_CONTACT", message: "Only accepted contacts can be shared." }, { status: 400 });
-    const { data: profile, error: profileError } = await auth.context.supabase.from("profiles")
-      .select("display_name,chatter_tag").eq("id", contactId).maybeSingle();
-    if (profileError || !profile) return NextResponse.json({ error: "INVALID_CONTACT", message: "That contact is unavailable." }, { status: 400 });
-    metadata = { contactId, contactName: profile.display_name, contactTag: profile.chatter_tag };
+    if (contactId) {
+      if (!isUuid(contactId) || contactId === auth.context.user.id) {
+        return NextResponse.json({ error: "INVALID_INPUT", message: "Choose a contact to share." }, { status: 400 });
+      }
+      const { data: contact, error: contactError } = await auth.context.supabase.from("contacts")
+        .select("user_a_id,user_b_id")
+        .eq("user_a_id", auth.context.user.id < contactId ? auth.context.user.id : contactId)
+        .eq("user_b_id", auth.context.user.id < contactId ? contactId : auth.context.user.id)
+        .maybeSingle();
+      if (contactError || !contact) return NextResponse.json({ error: "INVALID_CONTACT", message: "Only accepted contacts can be shared." }, { status: 400 });
+      const { data: profile, error: profileError } = await auth.context.supabase.from("profiles")
+        .select("display_name,chatter_tag").eq("id", contactId).maybeSingle();
+      if (profileError || !profile) return NextResponse.json({ error: "INVALID_CONTACT", message: "That contact is unavailable." }, { status: 400 });
+      metadata = { contactId, contactName: profile.display_name, contactTag: profile.chatter_tag };
+    } else {
+      const contactName = typeof metadataInput.contactName === "string"
+        ? metadataInput.contactName.replace(/[\u0000-\u001f\u007f]/g, "").trim()
+        : "";
+      const phoneNumber = typeof metadataInput.phoneNumber === "string" ? metadataInput.phoneNumber.trim() : "";
+      if (!contactName || contactName.length > 120 || phoneNumber.length < 5 || phoneNumber.length > 40 || !/^[+\d(). -]+$/.test(phoneNumber)) {
+        return NextResponse.json({ error: "INVALID_INPUT", message: "Enter a contact name and a valid phone number." }, { status: 400 });
+      }
+      metadata = { contactName, phoneNumber };
+    }
   }
   if (
     ((!text && !validAttachment) && messageKind !== "location" && messageKind !== "sticker" && messageKind !== "contact") ||

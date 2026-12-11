@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { ChatIcon } from "./chat-icon";
+import { startCallRinging } from "./call-audio";
 import { createSupabaseBrowserClient } from "@/lib/supabase/browser";
 import { isStaleCallSession, isStartingOutgoingCall } from "@/lib/supabase/call-session";
 import type { CallMediaKind, CallSessionRow, CallSignalRow, ConversationSummary } from "@/lib/supabase/database.types";
@@ -42,6 +43,7 @@ export function CallManager({
   const [groupCallActive, setGroupCallActive] = useState(false);
   const [microphoneEnabled, setMicrophoneEnabled] = useState(true);
   const [cameraEnabled, setCameraEnabled] = useState(true);
+  const [cameraFacingMode, setCameraFacingMode] = useState<"user" | "environment">("user");
   const [remoteStream, setRemoteStream] = useState<MediaStream | null>(null);
   const [playbackBlocked, setPlaybackBlocked] = useState(false);
   const [localStream, setLocalStream] = useState<MediaStream | null>(null);
@@ -64,6 +66,11 @@ export function CallManager({
   useEffect(() => {
     conversationsRef.current = conversations;
   }, [conversations]);
+
+  useEffect(() => {
+    if (activeCall?.stage !== "incoming" && activeCall?.stage !== "calling") return;
+    return startCallRinging(activeCall.stage === "incoming" ? "incoming" : "outgoing");
+  }, [activeCall?.session.id, activeCall?.stage]);
 
   useEffect(() => {
     let active = true;
@@ -131,6 +138,7 @@ export function CallManager({
     setCallNotice(notice);
     setMicrophoneEnabled(true);
     setCameraEnabled(true);
+    setCameraFacingMode("user");
     if (signalChannelRef.current) {
       void createSupabaseBrowserClient().removeChannel(signalChannelRef.current);
       signalChannelRef.current = null;
@@ -526,6 +534,35 @@ export function CallManager({
     setCameraEnabled(nextEnabled);
   }
 
+  async function switchCamera() {
+    const stream = localStreamRef.current;
+    const currentTrack = stream?.getVideoTracks()[0];
+    if (!stream || !currentTrack || !navigator.mediaDevices?.getUserMedia || busy) return;
+    const nextFacingMode = cameraFacingMode === "user" ? "environment" : "user";
+    setBusy(true);
+    setCallError("");
+    let replacementTrack: MediaStreamTrack | null = null;
+    try {
+      const replacementStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: nextFacingMode } } });
+      replacementTrack = replacementStream.getVideoTracks()[0] ?? null;
+      if (!replacementTrack) throw new Error("A camera could not be found on this device.");
+      replacementTrack.enabled = cameraEnabled;
+      const sender = peerConnectionRef.current?.getSenders().find((item) => item.track?.kind === "video");
+      if (!sender) throw new Error("The camera is not connected to this call yet.");
+      await sender.replaceTrack(replacementTrack);
+      const updatedStream = new MediaStream([...stream.getAudioTracks(), replacementTrack]);
+      currentTrack.stop();
+      localStreamRef.current = updatedStream;
+      setLocalStream(updatedStream);
+      setCameraFacingMode(nextFacingMode);
+    } catch (switchError) {
+      replacementTrack?.stop();
+      setCallError(switchError instanceof Error ? switchError.message : "We could not switch cameras.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
   const canCall = Boolean(selectedConversation?.conversation_type === "direct" && selectedConversation.other_user_id);
   const hasActiveCall = Boolean(activeCall) || groupCallActive;
   const mediaLabel = activeCall?.session.media_kind === "video" ? "Video call" : "Voice call";
@@ -572,7 +609,10 @@ export function CallManager({
         ) : (
           <div className="chat-call-controls">
             <button type="button" disabled={busy || !localStream?.getAudioTracks().length} aria-pressed={!microphoneEnabled} className="chat-call-control" onClick={toggleMicrophone}><span>{microphoneEnabled ? "Mic" : "Muted"}</span></button>
-            {activeCall.session.media_kind === "video" && <button type="button" disabled={busy || !localStream?.getVideoTracks().length} aria-pressed={!cameraEnabled} className="chat-call-control" onClick={toggleCamera}><span>{cameraEnabled ? "Camera" : "Camera off"}</span></button>}
+            {activeCall.session.media_kind === "video" && <>
+              <button type="button" disabled={busy || !localStream?.getVideoTracks().length} aria-pressed={!cameraEnabled} className="chat-call-control" onClick={toggleCamera}><span>{cameraEnabled ? "Camera off" : "Camera on"}</span></button>
+              <button type="button" disabled={busy || !localStream?.getVideoTracks().length} className="chat-call-control" onClick={() => void switchCamera()}><span>{cameraFacingMode === "user" ? "Use rear camera" : "Use front camera"}</span></button>
+            </>}
             <button type="button" disabled={busy} className="chat-call-decline" onClick={() => void endCall()}><span>×</span> End call</button>
           </div>
         )}

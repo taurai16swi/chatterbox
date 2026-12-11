@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } fro
 import type { CallHistoryRow, PostCommentRow, PostRow, ProfileDetails, ProfileRow } from "@/lib/supabase/database.types";
 import { createSupabaseBrowserClient } from "@/lib/supabase/browser";
 import { ProfileConnectionsDialog } from "./profile-connections-dialog";
+import { ChatIcon } from "./chat-icon";
 
 type ProfileView = ProfileRow & { avatar_url: string | null };
 type Peer = { user_id: string; display_name: string; chatter_tag: string | null; avatar_url: string | null };
@@ -12,6 +13,7 @@ type PostItem = PostRow & {
   media_url: string | null;
   like_count: number | null;
   comment_count: number;
+  view_count: number;
   liked_by_me: boolean;
   saved_by_me: boolean;
 };
@@ -62,27 +64,26 @@ export function SocialHub({
   currentUserId,
   profile,
   onEditProfile,
-  onNavigate,
-  onOpenChats,
+  onSignOut,
 }: {
   view: HubView;
   currentUserId: string;
   profile: ProfileView;
   onEditProfile: () => void;
-  onNavigate: (view: HubView) => void;
-  onOpenChats: () => void;
+  onSignOut: () => void;
 }) {
   const [posts, setPosts] = useState<PostItem[]>([]);
   const [calls, setCalls] = useState<CallItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [postFilter, setPostFilter] = useState<"all" | "trending" | "reels">("all");
-  const [profileTab, setProfileTab] = useState<"posts" | "reels" | "saved">("posts");
+  const [profileTab, setProfileTab] = useState<"posts" | "reels" | "saved" | "archived">("posts");
   const [composeOpen, setComposeOpen] = useState(false);
   const [connectionList, setConnectionList] = useState<"followers" | "following" | null>(null);
   const [profileStats, setProfileStats] = useState<ProfileDetails | null>(null);
   const [ownPostCount, setOwnPostCount] = useState<number | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [profileMenuOpen, setProfileMenuOpen] = useState(false);
   const [privacySettings, setPrivacySettings] = useState<PrivacySettings | null>(null);
   const [settingsLoading, setSettingsLoading] = useState(false);
   const [settingsSaving, setSettingsSaving] = useState(false);
@@ -94,6 +95,14 @@ export function SocialHub({
   const [articleBody, setArticleBody] = useState("");
   const [articleLinksDraft, setArticleLinksDraft] = useState("");
   const [mediaFile, setMediaFile] = useState<File | null>(null);
+  const [editingPost, setEditingPost] = useState<PostItem | null>(null);
+  const [editCaption, setEditCaption] = useState("");
+  const [editArticleTitle, setEditArticleTitle] = useState("");
+  const [editArticleBody, setEditArticleBody] = useState("");
+  const [editArticleLinks, setEditArticleLinks] = useState("");
+  const [editMediaFile, setEditMediaFile] = useState<File | null>(null);
+  const [editBusy, setEditBusy] = useState(false);
+  const [editError, setEditError] = useState("");
   const [postComments, setPostComments] = useState<PostComment[]>([]);
   const [commentsLoading, setCommentsLoading] = useState(false);
   const [commentDraft, setCommentDraft] = useState("");
@@ -108,7 +117,33 @@ export function SocialHub({
   const [composeError, setComposeError] = useState("");
   const [activityBusyId, setActivityBusyId] = useState("");
   const mediaInputRef = useRef<HTMLInputElement>(null);
+  const reelWatchRef = useRef(new Map<string, { seconds: number; lastTime: number | null; sent: boolean }>());
   const deepLinkedPostRef = useRef("");
+
+  function trackReelPlayback(post: PostItem, video: HTMLVideoElement) {
+    if (post.post_type !== "reel" || post.user_id === currentUserId) return;
+    let progress = reelWatchRef.current.get(post.id);
+    if (!progress) {
+      progress = { seconds: 0, lastTime: null, sent: false };
+      reelWatchRef.current.set(post.id, progress);
+    }
+    if (video.paused || document.hidden) {
+      progress.lastTime = null;
+      return;
+    }
+    if (progress.lastTime !== null) {
+      const elapsed = video.currentTime - progress.lastTime;
+      if (elapsed > 0 && elapsed <= 2.5) progress.seconds += elapsed;
+    }
+    progress.lastTime = video.currentTime;
+    if (progress.seconds < 30 || progress.sent) return;
+    progress.sent = true;
+    void hubApi<{ counted: boolean }>(`/api/v1/posts/${post.id}/views`, { method: "POST", body: JSON.stringify({}) })
+      .then(({ counted }) => {
+        if (counted) setPosts((current) => current.map((item) => item.id === post.id ? { ...item, view_count: item.view_count + 1 } : item));
+      })
+      .catch(() => { progress!.sent = true; });
+  }
 
   const visiblePosts = useMemo(() => {
     if (view === "feed") {
@@ -117,17 +152,18 @@ export function SocialHub({
         ? [...filtered].sort((left, right) => (right.like_count ?? 0) - (left.like_count ?? 0) || Date.parse(right.created_at) - Date.parse(left.created_at))
         : filtered;
     }
-    if (profileTab === "saved") return posts;
+    if (profileTab === "saved" || profileTab === "archived") return posts;
     return posts.filter((post) => profileTab === "reels" ? post.post_type === "reel" : post.post_type === "post" || post.post_type === "article");
   }, [posts, postFilter, profileTab, view]);
 
   const loadPosts = useCallback(async () => {
     const saved = view === "profile" && profileTab === "saved";
+    const archived = view === "profile" && profileTab === "archived";
     const sharedPostId = view === "feed" && typeof window !== "undefined" ? new URLSearchParams(window.location.search).get("post") : null;
-    const path = saved ? "/api/v1/posts?saved=true" : view === "profile" ? `/api/v1/posts?profileId=${currentUserId}` : sharedPostId ? `/api/v1/posts?post=${encodeURIComponent(sharedPostId)}` : "/api/v1/posts";
+    const path = saved ? "/api/v1/posts?saved=true" : archived ? `/api/v1/posts?profileId=${currentUserId}&archived=true` : view === "profile" ? `/api/v1/posts?profileId=${currentUserId}` : sharedPostId ? `/api/v1/posts?post=${encodeURIComponent(sharedPostId)}` : "/api/v1/posts";
     const result = await hubApi<{ posts: PostItem[] }>(path);
     setPosts(result.posts);
-    if (view === "profile" && !saved) setOwnPostCount(result.posts.length);
+    if (view === "profile" && !saved && !archived) setOwnPostCount(result.posts.length);
   }, [currentUserId, profileTab, view]);
 
   const loadCalls = useCallback(async () => {
@@ -358,6 +394,87 @@ export function SocialHub({
     }
   }
 
+  function openPostEditor(post: PostItem) {
+    setEditingPost(post);
+    setEditCaption(post.caption);
+    setEditArticleTitle(post.article_title ?? "");
+    setEditArticleBody(post.article_body ?? "");
+    setEditArticleLinks(post.article_links.join("\n"));
+    setEditMediaFile(null);
+    setEditError("");
+  }
+
+  async function savePostEdits(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!editingPost || editBusy) return;
+    if (editCaption.trim().length > 2200) { setEditError("Captions can be up to 2,200 characters."); return; }
+    const links = editArticleLinks.split(/\r?\n/).map((link) => link.trim()).filter(Boolean);
+    if (editingPost.post_type === "article") {
+      if (!editArticleTitle.trim() || editArticleTitle.trim().length > 180) { setEditError("Add an article title of up to 180 characters."); return; }
+      if (!editArticleBody.trim() || editArticleBody.trim().length > 20_000) { setEditError("Write an article of up to 20,000 characters."); return; }
+      if (links.length > 5 || links.some((link) => {
+        try { const url = new URL(link); return link.length > 2048 || (url.protocol !== "https:" && url.protocol !== "http:") || Boolean(url.username || url.password); }
+        catch { return true; }
+      })) { setEditError("Use up to five full http or https links without sign-in details."); return; }
+    }
+    if (editMediaFile) {
+      const validType = editingPost.post_type === "article"
+        ? editMediaFile.type.startsWith("image/")
+        : editingPost.post_type === "reel" ? editMediaFile.type.startsWith("video/")
+          : editMediaFile.type.startsWith("image/") || editMediaFile.type.startsWith("video/");
+      if (!validType || editMediaFile.size < 1 || editMediaFile.size > 50 * 1024 * 1024) {
+        setEditError(editingPost.post_type === "article" ? "Choose an image up to 50 MB for this article cover." : "Choose the right image or video type, up to 50 MB.");
+        return;
+      }
+    }
+    setEditBusy(true);
+    setEditError("");
+    const supabase = createSupabaseBrowserClient();
+    let uploadedPath = "";
+    try {
+      const update: Record<string, unknown> = {
+        caption: editCaption.trim(),
+        ...(editingPost.post_type === "article" ? {
+          articleTitle: editArticleTitle.trim(),
+          articleBody: editArticleBody.trim(),
+          articleLinks: links,
+        } : {}),
+      };
+      if (editMediaFile) {
+        uploadedPath = `${currentUserId}/${editingPost.id}/media-${crypto.randomUUID()}`;
+        const { error: uploadError } = await supabase.storage.from("user-posts").upload(uploadedPath, editMediaFile, {
+          cacheControl: "3600", contentType: editMediaFile.type, upsert: false,
+        });
+        if (uploadError) throw new Error("We could not upload the replacement media.");
+        update.mediaPath = uploadedPath;
+        update.mediaMimeType = editMediaFile.type;
+        update.mediaSize = editMediaFile.size;
+      }
+      await hubApi(`/api/v1/posts/${editingPost.id}`, { method: "PATCH", body: JSON.stringify(update) });
+      setEditingPost(null);
+      setEditMediaFile(null);
+      await loadPosts();
+    } catch (saveError) {
+      if (uploadedPath) await supabase.storage.from("user-posts").remove([uploadedPath]);
+      setEditError(saveError instanceof Error ? saveError.message : "We could not edit this post.");
+    } finally {
+      setEditBusy(false);
+    }
+  }
+
+  async function setPostArchived(post: PostItem, archived: boolean) {
+    setActivityBusyId(post.id);
+    setError("");
+    try {
+      await hubApi(`/api/v1/posts/${post.id}`, { method: "PATCH", body: JSON.stringify({ archived }) });
+      await loadPosts();
+    } catch (archiveError) {
+      setError(archiveError instanceof Error ? archiveError.message : "We could not update this post.");
+    } finally {
+      setActivityBusyId("");
+    }
+  }
+
   async function deletePost(post: PostItem) {
     if (!window.confirm("Delete this post permanently?")) return;
     setActivityBusyId(post.id);
@@ -461,8 +578,11 @@ export function SocialHub({
     return <article key={post.id} className="overflow-hidden rounded-3xl border border-[#2B3436] bg-[#151B1D] shadow-lg">
       <header className="flex items-center gap-3 px-4 py-3 sm:px-5">
         <Avatar name={authorName} src={post.author?.avatar_url ?? (own ? profile.avatar_url : null)} size="h-10 w-10" />
-        <div className="min-w-0 flex-1"><p className="truncate text-sm font-semibold text-[#edf3f1]">{authorName}</p><p className="text-xs text-[#98a4a1]">{post.author?.chatter_tag ? `@${post.author.chatter_tag} · ` : ""}{isArticle ? "Article" : post.post_type === "reel" ? "Reel" : "Post"} · {new Date(post.created_at).toLocaleDateString()}</p></div>
-        {own && <button type="button" disabled={activityBusyId === post.id} onClick={() => void toggleLikeVisibility(post)} className="rounded-lg px-2 py-1 text-[11px] text-[#c6cbd0] hover:bg-white/5">{post.hide_like_count ? "Show likes" : "Hide likes"}</button>}
+        <div className="min-w-0 flex-1"><p className="truncate text-sm font-semibold text-[#edf3f1]">{authorName}</p><p className="text-xs text-[#98a4a1]">{post.author?.chatter_tag ? `@${post.author.chatter_tag} · ` : ""}{isArticle ? "Article" : post.post_type === "reel" ? `Reel · ${post.view_count.toLocaleString()} views` : "Post"} · {new Date(post.created_at).toLocaleDateString()}</p></div>
+        {own && <div className="flex flex-wrap justify-end gap-1">
+          <button type="button" disabled={activityBusyId === post.id} onClick={() => void toggleLikeVisibility(post)} className="rounded-lg px-2 py-1 text-[11px] text-[#c6cbd0] hover:bg-white/5">{post.hide_like_count ? "Show likes" : "Hide likes"}</button>
+          <button type="button" disabled={activityBusyId === post.id} onClick={() => openPostEditor(post)} className="rounded-lg px-2 py-1 text-[11px] font-semibold text-[#c7bdff] hover:bg-white/5">Edit</button>
+        </div>}
       </header>
       {isArticle ? <div className="border-y border-[#2B3436] bg-gradient-to-br from-[#23203d] to-[#151b1d]">
         {post.media_url ? (
@@ -477,7 +597,7 @@ export function SocialHub({
         </div>
       </div> : <div className={`${expanded ? "max-h-[72vh]" : "max-h-[640px]"} flex min-h-44 items-center justify-center overflow-hidden bg-black`}>
         {post.media_url && isVideo
-          ? <video src={post.media_url} controls playsInline preload="metadata" className="max-h-[72vh] max-w-full object-contain" />
+          ? <video src={post.media_url} controls playsInline preload="metadata" onPlay={(event) => { let progress = reelWatchRef.current.get(post.id); if (!progress) { progress = { seconds: 0, lastTime: null, sent: false }; reelWatchRef.current.set(post.id, progress); } progress.lastTime = event.currentTarget.currentTime; }} onPause={() => { const progress = reelWatchRef.current.get(post.id); if (progress) progress.lastTime = null; }} onSeeking={(event) => { const progress = reelWatchRef.current.get(post.id); if (progress) progress.lastTime = event.currentTarget.currentTime; }} onTimeUpdate={(event) => trackReelPlayback(post, event.currentTarget)} className="max-h-[72vh] max-w-full object-contain" />
           : post.media_url ? (
             /* eslint-disable-next-line @next/next/no-img-element -- Post media uses private, signed Supabase URLs. */
             <img src={post.media_url} alt={post.caption || "Chatterbox post"} className="max-h-[72vh] w-full object-contain" />
@@ -492,6 +612,7 @@ export function SocialHub({
           <button type="button" aria-pressed={post.saved_by_me} disabled={activityBusyId === `${post.id}:save`} onClick={() => void updatePostAction(post, "save")} className="rounded-lg px-2.5 py-1.5 text-xs font-semibold text-[#c7bdff] hover:bg-white/5">{post.saved_by_me ? "Saved" : "Save"}</button>
           {post.media_path && <button type="button" onClick={() => void downloadPost(post)} className="rounded-lg px-2.5 py-1.5 text-xs font-semibold text-[#c7bdff] hover:bg-white/5">Download</button>}
           <button type="button" onClick={() => void sharePost(post)} className="rounded-lg px-2.5 py-1.5 text-xs font-semibold text-[#c7bdff] hover:bg-white/5">Share</button>
+          {own && <button type="button" disabled={activityBusyId === post.id} onClick={() => void setPostArchived(post, !post.archived_at)} className="rounded-lg px-2.5 py-1.5 text-xs font-semibold text-[#c7bdff] hover:bg-white/5">{post.archived_at ? "Restore" : "Archive"}</button>}
           {own && <button type="button" disabled={activityBusyId === post.id} onClick={() => void deletePost(post)} className="rounded-lg px-2.5 py-1.5 text-xs font-semibold text-rose-300 hover:bg-rose-400/10">Delete</button>}
         </div>
         <button type="button" onClick={() => void openPost(post)} className="mt-1 rounded-lg px-2 py-1.5 text-xs font-semibold text-[#bdb4ff] hover:bg-white/5">Comment · {post.comment_count}</button>
@@ -515,19 +636,27 @@ export function SocialHub({
   }
 
   const emptyMessage = view === "profile"
-    ? profileTab === "saved" ? "Posts you save will be collected here." : profileTab === "reels" ? "Your reels will appear here." : "Share your first campus moment."
+    ? profileTab === "saved" ? "Posts you save will be collected here." : profileTab === "archived" ? "Archived posts are visible only to you. Restore one to put it back on your profile." : profileTab === "reels" ? "Your reels will appear here." : "Share your first campus moment."
     : postFilter === "reels" ? "Reels from people in your Chatterbox community will appear here." : "Be the first to share a campus moment.";
 
   return <section className="flex min-h-0 flex-1 flex-col overflow-hidden bg-[#101617]" aria-label={view === "calls" ? "Call history" : view === "profile" ? "Your profile" : "Feed"}>
     <header className="flex flex-wrap items-center gap-3 border-b border-[#283133] px-5 py-4 sm:px-8">
-      <div className="min-w-0 flex-1"><p className="text-[10px] font-bold uppercase tracking-[0.18em] text-[#9c91ff]">Chatterbox campus</p><h1 className="mt-1 text-xl font-bold text-[#eff4f2]">{view === "calls" ? "Call history" : view === "profile" ? "Your profile" : "Campus feed"}</h1></div>
+      <div className="min-w-0 flex-1"><p className="text-[10px] font-bold uppercase tracking-[0.18em] text-[#9c91ff]">Chatterbox campus</p><h1 className="mt-1 text-xl font-bold text-[#eff4f2]">{view === "calls" ? "Call history" : view === "profile" ? profileTab === "archived" ? "Archived posts" : "Your profile" : "Campus feed"}</h1></div>
       {view === "feed" && <>
-        <div className="flex rounded-xl bg-[#1b2224] p-1" role="group" aria-label="Filter feed">
-          {(["all", "trending", "reels"] as const).map((filter) => <button key={filter} type="button" onClick={() => setPostFilter(filter)} aria-pressed={postFilter === filter} className={`rounded-lg px-2.5 py-2 text-xs font-semibold ${postFilter === filter ? "bg-[#39346b] text-white" : "text-[#9aa5a2]"}`}>{filter === "all" ? "For you" : filter === "trending" ? "Trending" : "Reels"}</button>)}
-        </div>
-        <button type="button" onClick={() => { setComposeError(""); setComposeOpen(true); }} className="rounded-xl bg-[#7164e8] px-4 py-2.5 text-xs font-bold text-white hover:bg-[#5b4ed0]">＋ Create</button>
+          <div className="flex rounded-xl bg-[#1b2224] p-1" role="group" aria-label="Filter feed">
+            {(["all", "trending", "reels"] as const).map((filter) => <button key={filter} type="button" onClick={() => setPostFilter(filter)} aria-pressed={postFilter === filter} className={`rounded-lg px-2.5 py-2 text-xs font-semibold ${postFilter === filter ? "bg-[#39346b] text-white" : "text-[#9aa5a2]"}`}>{filter === "all" ? "For you" : filter === "trending" ? "Trending" : "Reels"}</button>)}
+          </div>
+          <button type="button" onClick={() => { setComposeError(""); setComposeOpen(true); }} className="rounded-xl bg-[#7164e8] px-4 py-2.5 text-xs font-bold text-white hover:bg-[#5b4ed0]">＋ Create</button>
       </>}
-      {view === "profile" && <><button type="button" onClick={onEditProfile} className="rounded-xl border border-[#3a4143] px-3 py-2.5 text-xs font-semibold text-[#e7edeb] hover:bg-white/5">Edit profile</button><button type="button" onClick={() => void openSettings()} className="rounded-xl border border-[#3a4143] px-3 py-2.5 text-xs font-semibold text-[#e7edeb] hover:bg-white/5">Settings</button></>}
+      {view === "profile" && <div className="relative">
+        <button type="button" onClick={() => setProfileMenuOpen((open) => !open)} aria-label="Profile menu" aria-expanded={profileMenuOpen} className="flex h-11 w-11 items-center justify-center rounded-xl border border-[#3a4143] text-[#dce5e2] hover:bg-white/5"><ChatIcon name="menu" size={21} /></button>
+        {profileMenuOpen && <div className="absolute right-0 top-12 z-30 w-52 overflow-hidden rounded-2xl border border-[#3a4542] bg-[#1b2421] p-1.5 shadow-2xl">
+          <button type="button" onClick={() => { setProfileMenuOpen(false); void openSettings(); }} className="flex w-full items-center gap-3 rounded-xl px-3 py-3 text-left text-sm font-semibold text-[#e7edeb] hover:bg-white/5"><ChatIcon name="settings" size={17} className="text-[#9BE3C1]" />Settings</button>
+          <button type="button" onClick={() => { setProfileMenuOpen(false); onEditProfile(); }} className="flex w-full items-center gap-3 rounded-xl px-3 py-3 text-left text-sm font-semibold text-[#e7edeb] hover:bg-white/5"><ChatIcon name="edit" size={17} className="text-[#F3C778]" />Edit profile</button>
+          <button type="button" onClick={() => { setProfileMenuOpen(false); setProfileTab("archived"); }} className="flex w-full items-center gap-3 rounded-xl px-3 py-3 text-left text-sm font-semibold text-[#e7edeb] hover:bg-white/5"><ChatIcon name="archive" size={17} className="text-[#9BE3C1]" />Archived posts</button>
+          <button type="button" onClick={() => { setProfileMenuOpen(false); onSignOut(); }} className="flex w-full items-center gap-3 rounded-xl px-3 py-3 text-left text-sm font-semibold text-[#F0958E] hover:bg-white/5"><ChatIcon name="logout" size={17} />Sign out</button>
+        </div>}
+      </div>}
       {view === "calls" && <button type="button" onClick={() => void refresh()} className="rounded-xl border border-[#3a4143] px-3 py-2 text-xs font-semibold text-[#e7edeb] hover:bg-white/5">Refresh</button>}
     </header>
 
@@ -562,7 +691,7 @@ export function SocialHub({
 
     <div className="min-h-0 flex-1 overflow-y-auto px-4 py-5 sm:px-8 sm:py-7">
       {loading && <p className="py-12 text-center text-sm text-[#9ca7a4]">Loading…</p>}
-      {!loading && view !== "calls" && visiblePosts.length === 0 && <div className="mx-auto max-w-sm py-16 text-center"><div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-[#24213b] text-2xl text-[#b9afff]">{view === "profile" && profileTab === "saved" ? "▣" : "＋"}</div><h2 className="mt-4 text-lg font-bold text-white">{view === "profile" && profileTab === "saved" ? "Nothing saved yet" : view === "profile" ? "Start your profile" : "Nothing in your feed yet"}</h2><p className="mt-2 text-sm leading-6 text-[#9aa5a2]">{emptyMessage}</p>{view === "profile" && profileTab !== "saved" && <button type="button" onClick={() => setComposeOpen(true)} className="mt-5 rounded-xl bg-[#7164e8] px-4 py-2.5 text-xs font-bold text-white">Create a post</button>}</div>}
+      {!loading && view !== "calls" && visiblePosts.length === 0 && <div className="mx-auto max-w-sm py-16 text-center"><div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-[#24213b] text-2xl text-[#b9afff]">{view === "profile" && profileTab === "saved" ? "▣" : "＋"}</div><h2 className="mt-4 text-lg font-bold text-white">{view === "profile" && profileTab === "saved" ? "Nothing saved yet" : view === "profile" ? profileTab === "archived" ? "No archived posts" : "Start your profile" : "Nothing in your feed yet"}</h2><p className="mt-2 text-sm leading-6 text-[#9aa5a2]">{emptyMessage}</p>{view === "profile" && profileTab !== "saved" && profileTab !== "archived" && <button type="button" onClick={() => setComposeOpen(true)} className="mt-5 rounded-xl bg-[#7164e8] px-4 py-2.5 text-xs font-bold text-white">Create a post</button>}</div>}
       {!loading && view === "feed" && visiblePosts.length > 0 && <div className="mx-auto grid max-w-2xl gap-5">{visiblePosts.map((post) => renderPost(post))}</div>}
       {!loading && view === "profile" && visiblePosts.length > 0 && <div className="mx-auto grid max-w-4xl grid-cols-3 gap-1.5 sm:gap-3">{visiblePosts.map((post) => <button key={post.id} type="button" onClick={() => void openPost(post)} aria-label={`Open ${post.post_type} by ${profile.display_name}`} className="group relative aspect-square overflow-hidden rounded-lg bg-black">
         {post.post_type === "article" ? <span className="relative flex h-full flex-col justify-end overflow-hidden bg-gradient-to-br from-[#302d4c] to-[#171d1f] text-left">
@@ -614,27 +743,42 @@ export function SocialHub({
       </form>
     </div>}
 
+    {editingPost && <div className="fixed inset-0 z-[68] flex items-center justify-center bg-black/70 p-4" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget && !editBusy) setEditingPost(null); }}>
+      <form onSubmit={(event) => void savePostEdits(event)} role="dialog" aria-modal="true" aria-labelledby="edit-post-title" className="flex max-h-[92vh] w-full max-w-xl flex-col overflow-hidden rounded-3xl border border-[#3b4244] bg-[#171d1f] text-[#eef3f1] shadow-2xl">
+        <header className="flex items-center justify-between border-b border-[#2d3537] px-5 py-4"><div><p className="text-[10px] font-bold uppercase tracking-[.16em] text-[#aaa0ff]">Update your content</p><h2 id="edit-post-title" className="mt-1 text-xl font-bold">Edit {editingPost.post_type}</h2></div><button type="button" disabled={editBusy} onClick={() => setEditingPost(null)} aria-label="Close" className="rounded-lg px-3 py-2 text-lg text-[#aab4b1] hover:bg-white/5">×</button></header>
+        <div className="space-y-4 overflow-y-auto px-5 py-5">
+          {editingPost.post_type === "article" && <>
+            <label className="block text-sm font-semibold">Headline<input value={editArticleTitle} onChange={(event) => setEditArticleTitle(event.target.value)} maxLength={180} required className="mt-2 w-full rounded-xl border border-[#374042] bg-[#101617] px-4 py-3 text-sm font-normal outline-none focus:border-[#9b91ff]" /></label>
+            <label className="block text-sm font-semibold">Article body<textarea value={editArticleBody} onChange={(event) => setEditArticleBody(event.target.value)} maxLength={20_000} rows={8} required className="mt-2 w-full resize-y rounded-xl border border-[#374042] bg-[#101617] px-4 py-3 text-sm font-normal outline-none focus:border-[#9b91ff]" /></label>
+            <label className="block text-sm font-semibold">Related links <span className="font-normal text-[#899491]">(one per line, up to 5)</span><textarea value={editArticleLinks} onChange={(event) => setEditArticleLinks(event.target.value)} rows={3} className="mt-2 w-full resize-y rounded-xl border border-[#374042] bg-[#101617] px-4 py-3 text-sm font-normal outline-none focus:border-[#9b91ff]" /></label>
+          </>}
+          <label className="block text-sm font-semibold">{editingPost.post_type === "article" ? "Short summary" : "Caption"}<textarea value={editCaption} onChange={(event) => setEditCaption(event.target.value)} maxLength={2200} rows={3} className="mt-2 w-full resize-y rounded-xl border border-[#374042] bg-[#101617] px-4 py-3 text-sm font-normal outline-none focus:border-[#9b91ff]" /></label>
+          <label className="block text-sm font-semibold">Replace media <span className="font-normal text-[#899491]">(optional)</span><input type="file" accept={editingPost.post_type === "reel" ? "video/mp4,video/webm" : editingPost.post_type === "article" ? "image/*" : "image/*,video/mp4,video/webm"} onChange={(event) => setEditMediaFile(event.target.files?.[0] ?? null)} className="mt-2 block w-full text-xs text-[#b7c0bd] file:mr-3 file:rounded-lg file:border-0 file:bg-[#302d4c] file:px-3 file:py-2 file:text-xs file:font-semibold file:text-[#d2ccff]" />{editMediaFile && <span className="mt-1 block text-xs text-[#96a19e]">{editMediaFile.name}</span>}</label>
+          {editError && <p role="alert" className="rounded-xl bg-rose-950/50 px-3 py-2 text-xs text-rose-200">{editError}</p>}
+        </div>
+        <footer className="flex justify-end gap-2 border-t border-[#2d3537] px-5 py-4"><button type="button" disabled={editBusy} onClick={() => setEditingPost(null)} className="rounded-xl px-4 py-2.5 text-xs font-semibold text-[#b4bfbc]">Cancel</button><button type="submit" disabled={editBusy} className="rounded-xl bg-[#7164e8] px-5 py-2.5 text-xs font-bold text-white disabled:opacity-45">{editBusy ? "Saving…" : "Save changes"}</button></footer>
+      </form>
+    </div>}
     {connectionList && <ProfileConnectionsDialog userId={currentUserId} listType={connectionList} onClose={() => setConnectionList(null)} />}
     {settingsOpen && <div className="fixed inset-0 z-[66] flex items-center justify-center bg-black/65 p-4" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setSettingsOpen(false); }}>
       <section role="dialog" aria-modal="true" aria-labelledby="privacy-settings-title" className="max-h-[92vh] w-full max-w-lg overflow-y-auto rounded-3xl border border-[#3b4244] bg-[#171d1f] p-5 text-[#eef3f1] shadow-2xl sm:p-7">
-        <header className="flex items-start justify-between gap-4"><div><p className="text-[10px] font-bold uppercase tracking-[0.16em] text-[#aaa0ff]">Your account</p><h2 id="privacy-settings-title" className="mt-1 text-xl font-bold">Privacy settings</h2></div><button type="button" onClick={() => setSettingsOpen(false)} aria-label="Close settings" className="rounded-lg px-3 py-2 text-lg text-[#aab4b1] hover:bg-white/5">×</button></header>
+        <header className="flex items-start justify-between gap-4"><div><p className="text-[10px] font-bold uppercase tracking-[0.16em] text-[#aaa0ff]">Your account</p><h2 id="privacy-settings-title" className="mt-1 text-xl font-bold">Settings</h2></div><button type="button" onClick={() => setSettingsOpen(false)} aria-label="Close settings" className="rounded-lg px-3 py-2 text-lg text-[#aab4b1] hover:bg-white/5">×</button></header>
         {settingsLoading && <p className="py-8 text-center text-sm text-[#9ca7a4]">Loading settings…</p>}
         {!settingsLoading && privacySettings && <div className="mt-5 space-y-3">
+          <h3 className="text-sm font-bold text-[#dfe7e4]">Privacy</h3>
           {([
             ["last_seen_visibility", "Last seen"], ["online_visibility", "Online status"],
             ["profile_photo_visibility", "Profile photo"], ["about_visibility", "About"],
           ] as const).map(([field, label]) => <label key={field} className="flex items-center gap-4 rounded-xl border border-[#30383a] px-3 py-3 text-sm"><span className="flex-1 font-medium">{label}</span><select value={privacySettings[field]} disabled={settingsSaving} onChange={(event) => void savePrivacySetting(field, event.target.value as PrivacySettings[typeof field])} className="rounded-lg border border-[#3a4244] bg-[#101617] px-3 py-2 text-xs"><option value="everyone">Everyone</option><option value="contacts">My contacts</option><option value="nobody">Nobody</option></select></label>)}
           <label className="flex items-center gap-4 rounded-xl border border-[#30383a] px-3 py-3 text-sm"><span className="flex-1"><strong className="block font-medium">Read receipts</strong><span className="mt-1 block text-xs text-[#95a09d]">Let contacts know when you read their messages.</span></span><input type="checkbox" checked={privacySettings.read_receipts_enabled} disabled={settingsSaving} onChange={(event) => void savePrivacySetting("read_receipts_enabled", event.target.checked)} className="h-4 w-4 accent-[#9185ff]" /></label>
         </div>}
+        <section className="mt-6 border-t border-[#30383a] pt-5">
+          <h3 className="text-sm font-bold text-[#dfe7e4]">Your content</h3>
+          <button type="button" onClick={() => { setSettingsOpen(false); setProfileTab("archived"); }} className="mt-3 flex w-full items-center gap-3 rounded-xl border border-[#30383a] px-3 py-3 text-left text-sm font-semibold hover:bg-white/5"><ChatIcon name="archive" size={17} className="text-[#9BE3C1]" /><span className="flex-1">Archived posts<small className="mt-1 block font-normal text-[#95a09d]">Posts here are hidden from your profile and the feed.</small></span><span aria-hidden="true">›</span></button>
+        </section>
         {settingsError && <p role="alert" className="mt-4 rounded-xl bg-rose-950/50 px-3 py-2 text-xs text-rose-200">{settingsError}</p>}
       </section>
     </div>}
     {selectedPost && <div className="fixed inset-0 z-[62] flex items-center justify-center bg-black/70 p-3" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setSelectedPost(null); }}><div className="max-h-[92vh] w-full max-w-2xl overflow-y-auto">{renderPost(posts.find((post) => post.id === selectedPost.id) ?? selectedPost, true)}<button type="button" onClick={() => setSelectedPost(null)} className="mt-3 w-full rounded-xl border border-white/20 py-2 text-sm font-semibold text-white">Close</button></div></div>}
-    <nav className="grid shrink-0 grid-cols-4 border-t border-[#283133] bg-[#151B1D] p-1.5 md:hidden" aria-label="Main navigation">
-      <button type="button" onClick={onOpenChats} className="rounded-xl py-2 text-[10px] font-semibold text-[#9fa9a6]">✉<span className="mt-0.5 block">Chats</span></button>
-      <button type="button" onClick={() => onNavigate("feed")} aria-current={view === "feed" ? "page" : undefined} className={`rounded-xl py-2 text-[10px] font-semibold ${view === "feed" ? "bg-[#302d4c] text-white" : "text-[#9fa9a6]"}`}>▧<span className="mt-0.5 block">Feed</span></button>
-      <button type="button" onClick={() => onNavigate("calls")} aria-current={view === "calls" ? "page" : undefined} className={`rounded-xl py-2 text-[10px] font-semibold ${view === "calls" ? "bg-[#302d4c] text-white" : "text-[#9fa9a6]"}`}>☎<span className="mt-0.5 block">Calls</span></button>
-      <button type="button" onClick={() => onNavigate("profile")} aria-current={view === "profile" ? "page" : undefined} className={`rounded-xl py-2 text-[10px] font-semibold ${view === "profile" ? "bg-[#302d4c] text-white" : "text-[#9fa9a6]"}`}>◎<span className="mt-0.5 block">Profile</span></button>
-    </nav>
   </section>;
 }

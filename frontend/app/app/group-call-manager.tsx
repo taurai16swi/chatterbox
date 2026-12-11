@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState, type FormEvent } from "react"
 import { createPortal } from "react-dom";
 import type { CallMediaKind, CallSessionRow, CallSignalRow, ConversationSummary } from "@/lib/supabase/database.types";
 import { ChatIcon } from "./chat-icon";
+import { startCallRinging } from "./call-audio";
 
 type GroupMember = { user_id: string; display_name: string; chatter_tag: string | null; avatar_url?: string | null };
 type GroupPeer = { session: CallSessionRow; connection: RTCPeerConnection; stream: MediaStream; seen: Set<string>; candidates: RTCIceCandidateInit[]; makingOffer: boolean };
@@ -58,6 +59,7 @@ export function GroupCallManager({
   const [localStream, setLocalStream] = useState<MediaStream | null>(null);
   const [microphoneEnabled, setMicrophoneEnabled] = useState(true);
   const [cameraEnabled, setCameraEnabled] = useState(true);
+  const [cameraFacingMode, setCameraFacingMode] = useState<"user" | "environment">("user");
   const [busy, setBusy] = useState(false);
   const [callError, setCallError] = useState("");
   const [playbackBlocked, setPlaybackBlocked] = useState(false);
@@ -81,6 +83,10 @@ export function GroupCallManager({
   useEffect(() => { activeConversationIdRef.current = activeConversationId; }, [activeConversationId]);
   useEffect(() => { activeSessionsRef.current = activeSessions; }, [activeSessions]);
   useEffect(() => { incomingSessionRef.current = incomingSession; }, [incomingSession]);
+  useEffect(() => {
+    if (!incomingSession?.id) return;
+    return startCallRinging();
+  }, [incomingSession?.id]);
 
   const setPeerTiles = useCallback(() => {
     setRemoteStreams(Array.from(peersRef.current.values()).filter((peer) => peer.stream.getTracks().length > 0)
@@ -117,6 +123,7 @@ export function GroupCallManager({
     setPlaybackBlocked(false);
     setMicrophoneEnabled(true);
     setCameraEnabled(true);
+    setCameraFacingMode("user");
     if (message) setCallError(message);
   }, []);
 
@@ -410,6 +417,36 @@ export function GroupCallManager({
     if (kind === "audio") setMicrophoneEnabled(enabled); else setCameraEnabled(enabled);
   }
 
+  async function switchCamera() {
+    const stream = localStreamRef.current;
+    const currentTrack = stream?.getVideoTracks()[0];
+    if (!stream || !currentTrack || !navigator.mediaDevices?.getUserMedia || busy) return;
+    const nextFacingMode = cameraFacingMode === "user" ? "environment" : "user";
+    setBusy(true);
+    setCallError("");
+    let replacementTrack: MediaStreamTrack | null = null;
+    try {
+      const replacementStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: nextFacingMode } } });
+      replacementTrack = replacementStream.getVideoTracks()[0] ?? null;
+      if (!replacementTrack) throw new Error("A camera could not be found on this device.");
+      replacementTrack.enabled = cameraEnabled;
+      const senders = Array.from(peersRef.current.values()).flatMap((peer) => peer.connection.getSenders());
+      const localSenders = senders.filter((sender) => sender.track === currentTrack);
+      if (!localSenders.length) throw new Error("The camera is not connected to this call yet.");
+      await Promise.all(localSenders.map((sender) => sender.replaceTrack(replacementTrack)));
+      const updatedStream = new MediaStream([...stream.getAudioTracks(), replacementTrack]);
+      currentTrack.stop();
+      localStreamRef.current = updatedStream;
+      setLocalStream(updatedStream);
+      setCameraFacingMode(nextFacingMode);
+    } catch (switchError) {
+      replacementTrack?.stop();
+      setCallError(switchError instanceof Error ? switchError.message : "We could not switch cameras.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
   const conversation = conversations.find((item) => item.conversation_id === (activeConversationId ?? incomingSession?.conversation_id));
   const activeMemberIds = new Set(activeSessions.map((session) => session.callee_id));
   const inviteCandidates = members.filter((member) => member.user_id !== currentUserId && !activeMemberIds.has(member.user_id));
@@ -451,7 +488,10 @@ export function GroupCallManager({
         }} className="mx-5 mt-3 rounded-lg bg-[#302d4c] px-3 py-2 text-xs">Enable audio</button>}
         <div className="flex flex-wrap items-center justify-center gap-2 border-t border-[#30383a] p-4">
           <button type="button" disabled={!localStream} aria-pressed={!microphoneEnabled} onClick={() => toggleTrack("audio")} className="rounded-xl border border-[#465052] px-4 py-2.5 text-xs font-semibold">{microphoneEnabled ? "Mute" : "Unmute"}</button>
-          {callKind === "video" && <button type="button" disabled={!localStream} aria-pressed={!cameraEnabled} onClick={() => toggleTrack("video")} className="rounded-xl border border-[#465052] px-4 py-2.5 text-xs font-semibold">{cameraEnabled ? "Camera off" : "Camera on"}</button>}
+          {callKind === "video" && <>
+            <button type="button" disabled={!localStream || busy} aria-pressed={!cameraEnabled} onClick={() => toggleTrack("video")} className="rounded-xl border border-[#465052] px-4 py-2.5 text-xs font-semibold">{cameraEnabled ? "Camera off" : "Camera on"}</button>
+            <button type="button" disabled={!localStream || busy} onClick={() => void switchCamera()} className="rounded-xl border border-[#465052] px-4 py-2.5 text-xs font-semibold">{cameraFacingMode === "user" ? "Use rear camera" : "Use front camera"}</button>
+          </>}
           {isHost && <button type="button" onClick={() => openInvites(callKind, true)} className="rounded-xl border border-[#465052] px-4 py-2.5 text-xs font-semibold">＋ Add people</button>}
           <button type="button" disabled={busy} onClick={() => void endConference()} className="rounded-xl bg-rose-700 px-5 py-2.5 text-xs font-bold text-white">End call</button>
         </div>

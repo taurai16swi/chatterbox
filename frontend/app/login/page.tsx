@@ -1,7 +1,7 @@
 "use client";
 
-import Image from "next/image";
 import Link from "next/link";
+import { BrandLogo } from "../brand-logo";
 import { useRouter, useSearchParams } from "next/navigation";
 import { FormEvent, Suspense, useEffect, useState } from "react";
 import { createSupabaseBrowserClient } from "@/lib/supabase/browser";
@@ -112,7 +112,7 @@ function LoginForm() {
     <main className="flex min-h-screen items-center justify-center bg-[#F8F7FF] px-4 py-12 text-[#201A4B]">
       <section className="w-full max-w-md rounded-[2rem] border border-[#E8E5FA] bg-white p-7 shadow-[0_24px_80px_rgba(42,29,111,0.12)] sm:p-10">
         <Link href="/" className="mb-8 inline-flex items-center" aria-label="Chatterbox home">
-          <Image src="/brand/chatterbox-logo.svg" alt="Chatterbox" width={190} height={64} priority />
+          <BrandLogo size="large" tone="light" />
         </Link>
         <p className="text-sm font-semibold uppercase tracking-[0.18em] text-[#796FE0]">
           Your conversations, together
